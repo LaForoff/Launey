@@ -7,5 +7,5 @@ export const FEATURE_FLAGS = {
 export const BUILD_INFO = {
   appName: 'Launey',
   appVersion: APP_VERSION,
-  lastUpdatedAt: '2026-12-04T19:50:41.278Z',
+  lastUpdatedAt: '2026-12-04T19:53:36.756Z',
 } as const

@@ -4,7 +4,6 @@
 //
 
 import Foundation
-import Darwin
 import Network
 import AppKit
 

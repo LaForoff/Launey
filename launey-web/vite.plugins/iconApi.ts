@@ -1,4 +1,3 @@
-import { createAnyLogoService } from './anyLogoApi'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -6,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dirname, extname, resolve } from 'node:path'
 import type { Connect, Plugin } from 'vite'
 import type { IconCustomization, SpaceBackground } from '../src/types/space'
+import { createAnyLogoService } from './anyLogoApi'
 
 // The desktop app can attach to Vite during development. Both runtimes must
 // use exactly the same persistent cache; project/public is only a build asset
@@ -118,7 +118,6 @@ export function iconApiPlugin(): Plugin {
       req.url !== '/api/cache-icon' &&
       req.url !== '/api/arc-import-spaces' &&
       !req.url?.startsWith('/api/app-store-icon') &&
-      !req.url?.startsWith('/api/site-icons') &&
       !req.url?.startsWith('/api/search-suggestions') &&
       !req.url?.startsWith('/api/settings') &&
       !req.url?.startsWith('/api/icloud-drive/') &&

@@ -2,6 +2,9 @@ import { type ChangeEvent, useEffect, useId, useMemo, useRef, useState } from 'r
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { ImageSquare, MagnifyingGlass, MagicWand, X } from '@phosphor-icons/react'
 import { ModalPortal } from './ModalPortal'
+import { StableIconImage } from '../ui/StableIconImage'
+import { getBrandSearchTarget, LOGO_PROVIDER_NAMES, type BrandIcon, type LogoProvider } from '../../lib/brandIcons'
+import { useBrandIconSearch } from '../../lib/useBrandIconSearch'
 import {
   MODAL_DURATION,
   MODAL_EASE,
@@ -11,7 +14,7 @@ import {
 import './AddUrlModal.css'
 import './IconSettingsModal.css'
 
-type IconSettingsTab = 'appstore' | 'custom' | 'global'
+type IconSettingsTab = 'brands' | 'appstore' | 'custom'
 type AppStoreCountry = 'us' | 'ru'
 
 interface AppStoreIconResult {
@@ -25,6 +28,11 @@ interface AppStoreSearchPayload {
   ok: boolean
   results?: AppStoreIconResult[]
   error?: string
+}
+
+function brandIconLabel(result: BrandIcon) {
+  const source = result.provider === 'svg-logos' ? 'SVG Logos' : result.provider === 'simple-icons' ? 'Simple Icons' : LOGO_PROVIDER_NAMES[result.provider as LogoProvider]
+  return `${result.name} · ${result.shape === 'wordmark' ? 'Логотип' : 'Значок'} · ${source}${result.domain ? ` · ${result.domain}` : ''}`
 }
 
 interface IconSettingsResult {
@@ -76,6 +84,7 @@ interface IconSettingsModalContentProps {
 
 function IconSettingsModalContent({
   title,
+  url,
   initialIcon,
   onClose,
   onSave,
@@ -83,8 +92,16 @@ function IconSettingsModalContent({
 }: IconSettingsModalContentProps) {
   const titleId = useId()
   const fileId = useId()
-  const [activeTab, setActiveTab] = useState<IconSettingsTab>('appstore')
+  const [activeTab, setActiveTab] = useState<IconSettingsTab>('brands')
   const [searchTitle, setSearchTitle] = useState(title)
+  const [isBrandQueryEdited, setIsBrandQueryEdited] = useState(false)
+  const context = useMemo(() => getBrandSearchTarget(url, title, searchTitle, isBrandQueryEdited), [url, title, searchTitle, isBrandQueryEdited])
+  const brandQueries = context.searchQueries
+  const brandState = useBrandIconSearch(activeTab === 'brands', context.domain, brandQueries)
+  const [rejectedBrandIds, setRejectedBrandIds] = useState<Set<string>>(() => new Set())
+  const [validatedBrandPaths, setValidatedBrandPaths] = useState<Set<string>>(() => new Set())
+  const [selectedIconSource, setSelectedIconSource] = useState<IconSettingsResult['iconSource']>('site')
+  const [selectedBrand, setSelectedBrand] = useState<BrandIcon>()
   const [country, setCountry] = useState<AppStoreCountry>('us')
   const [searchStateByCountry, setSearchStateByCountry] = useState<
     Record<AppStoreCountry, { status: 'idle' | 'loading' | 'success' | 'empty' | 'error'; results: AppStoreIconResult[] }>
@@ -93,7 +110,7 @@ function IconSettingsModalContent({
     ru: { status: 'idle', results: [] },
   })
   const [selectedIconUrl, setSelectedIconUrl] = useState<string | undefined>(
-    initialIcon && /^https?:\/\//i.test(initialIcon) ? initialIcon : undefined,
+    initialIcon && (/^https?:\/\//i.test(initialIcon) || initialIcon.startsWith('/icon-cache/')) ? initialIcon : undefined,
   )
   const [selectedIconFile, setSelectedIconFile] = useState<File | undefined>()
   const [selectedFilePreview, setSelectedFilePreview] = useState<string | undefined>()
@@ -104,7 +121,7 @@ function IconSettingsModalContent({
   const selectedCountryState =
     trimmedTitle.length >= 1 ? searchStateByCountry[country] : { status: 'idle' as const, results: [] }
   const hasSelection = Boolean(selectedIconUrl || selectedIconFile)
-  const canSave = activeTab !== 'global' && hasSelection
+  const canSave = hasSelection
 
   const sortedResults = useMemo(
     () => [...selectedCountryState.results].sort((first, second) => second.score - first.score),
@@ -205,6 +222,8 @@ function IconSettingsModalContent({
     setSelectedIconFile(file)
     setSelectedFilePreview(nextPreview)
     setSelectedIconUrl(undefined)
+    setSelectedIconSource('custom')
+    setSelectedBrand(undefined)
   }
 
   async function handleSave() {
@@ -225,7 +244,7 @@ function IconSettingsModalContent({
 
     if (selectedIconUrl) {
       try {
-        await onSave({ iconUrl: selectedIconUrl, previewSrc: selectedIconUrl, iconSource: 'appstore' })
+        await onSave({ iconUrl: selectedIconUrl, previewSrc: selectedIconUrl, iconSource: selectedIconSource })
       } finally {
         setIsSubmitting(false)
       }
@@ -257,18 +276,29 @@ function IconSettingsModalContent({
 
         <p className="icon-settings-caption">
           <MagnifyingGlass size={13} weight="bold" aria-hidden="true" />
-          <span>Поиск иконки для названия:</span>
+          <span>Название продукта или сервиса:</span>
         </p>
         <input
           className="modal-input icon-settings-name-input"
           value={searchTitle}
-          onChange={(event) => setSearchTitle(event.target.value)}
+          onChange={(event) => {
+            setSearchTitle(event.target.value)
+            setIsBrandQueryEdited(true)
+          }}
           placeholder="Название"
           aria-label="Название для поиска иконки"
           autoComplete="off"
         />
 
         <div className="icon-settings-tabs" role="tablist" aria-label="Выбор источника иконки">
+          <button
+            type="button"
+            className={activeTab === 'brands' ? 'icon-settings-tab is-active' : 'icon-settings-tab'}
+            onClick={() => setActiveTab('brands')}
+          >
+            <MagnifyingGlass size={12} weight="bold" aria-hidden="true" />
+            <span>Логотипы</span>
+          </button>
           <button
             type="button"
             className={activeTab === 'appstore' ? 'icon-settings-tab is-active' : 'icon-settings-tab'}
@@ -285,17 +315,54 @@ function IconSettingsModalContent({
             <ImageSquare size={12} weight="fill" aria-hidden="true" />
             <span>Своя иконка</span>
           </button>
-          <button
-            type="button"
-            className="icon-settings-tab is-disabled"
-            disabled
-            aria-disabled="true"
-            title="Скоро"
-          >
-            <MagnifyingGlass size={12} weight="bold" aria-hidden="true" />
-            <span>Глобальный поиск</span>
-          </button>
         </div>
+
+        {activeTab === 'brands' ? (
+          <section className="icon-settings-brands" aria-label="Иконки сайтов и продуктов" aria-busy={brandState.loading}>
+            <div className="icon-settings-results" aria-live="polite">
+              {brandState.loading ? <p className="icon-results-text">Ищем логотипы…</p> : null}
+              <div className="icon-results-grid">
+                {brandState.results.filter((result) => !rejectedBrandIds.has(result.id)).map((result) => (
+                  <button
+                    type="button"
+                    key={result.id}
+                    className={`icon-result-button brand-result${selectedBrand?.id === result.id ? ' is-selected' : ''}`}
+                    aria-label={brandIconLabel(result)}
+                    disabled={!validatedBrandPaths.has(result.localIcon)}
+                    aria-pressed={selectedBrand?.id === result.id}
+                    onClick={() => {
+                      setSelectedIconUrl(result.localIcon)
+                      setSelectedIconSource('site')
+                      setSelectedBrand(result)
+                      setSelectedIconFile(undefined)
+                      setSelectedFilePreview(undefined)
+                    }}
+                    title={brandIconLabel(result)}
+                  >
+                    <StableIconImage
+                      className="brand-result-preview"
+                      adaptToTheme
+                      src={result.localIcon}
+                      alt=""
+                      onLoad={(event) => {
+                        if (event.currentTarget.naturalWidth > 0 && event.currentTarget.naturalHeight > 0) {
+                          setValidatedBrandPaths((current) => new Set([...current, result.localIcon]))
+                        }
+                      }}
+                      onError={() => {
+                        setRejectedBrandIds((current) => new Set([...current, result.id]))
+                        if (selectedBrand?.id === result.id) { setSelectedIconUrl(undefined); setSelectedBrand(undefined) }
+                      }}
+                    />
+                  </button>
+                ))}
+              </div>
+              {!brandState.loading && brandState.results.filter((result) => !rejectedBrandIds.has(result.id)).length === 0 ? (
+                <p className="icon-results-text">{brandQueries.length || context.domain ? 'Логотипы не найдены. Уточните название или загрузите свою иконку.' : 'Введите хотя бы два символа для поиска.'}</p>
+              ) : null}
+            </div>
+          </section>
+        ) : null}
 
         {activeTab === 'appstore' ? (
           <section className="icon-settings-appstore">
@@ -350,11 +417,13 @@ function IconSettingsModalContent({
                         }
                         onClick={() => {
                           setSelectedIconUrl(result.iconUrl)
+                          setSelectedIconSource('appstore')
+                          setSelectedBrand(undefined)
                           setSelectedIconFile(undefined)
                           setSelectedFilePreview(undefined)
                         }}
                       >
-                        <img src={result.iconUrl} alt={result.title} />
+                        <StableIconImage className="icon-result-preview" src={result.iconUrl} alt={result.title} adaptToTheme />
                       </button>
                     ))}
                   </div>
@@ -370,14 +439,6 @@ function IconSettingsModalContent({
           </section>
         ) : null}
 
-        {activeTab === 'global' ? (
-          <section className="icon-settings-appstore">
-            <div className="icon-settings-results">
-              <p className="icon-results-text">Новый глобальный поиск появится здесь позже</p>
-            </div>
-          </section>
-        ) : null}
-
         {activeTab === 'custom' ? (
           <section className="icon-settings-custom">
             <label className="icon-custom-upload" htmlFor={fileId}>
@@ -389,7 +450,7 @@ function IconSettingsModalContent({
                 onChange={handleCustomIconChange}
               />
               {selectedFilePreview ? (
-                <img className="icon-custom-preview" src={selectedFilePreview} alt="" />
+                <StableIconImage className="icon-custom-preview" src={selectedFilePreview} alt="" adaptToTheme />
               ) : (
                 <span className="icon-custom-placeholder">
                   <ImageSquare size={28} weight="fill" />
