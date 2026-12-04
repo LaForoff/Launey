@@ -4,8 +4,7 @@ import { X } from '@phosphor-icons/react'
 import changelogLogoForDarkTheme from '../../assets/whats-new/settings/launey-dark.png'
 import changelogLogoForLightTheme from '../../assets/whats-new/settings/launey-release-light.png'
 import { ModalPortal } from './ModalPortal'
-import { FlowingGradientBackground } from './FlowingGradientBackground'
-import { OUTRO_FLOW_COLORS } from './WhatsNewOutroPage'
+import { APP_VERSION } from '../../config/buildInfo'
 import { WHATS_NEW_OUTRO_PAGE } from './whatsNewData'
 import {
   MODAL_DURATION,
@@ -14,15 +13,6 @@ import {
   getModalBackdropAnimation,
 } from './modalMotion'
 import './ReleaseChangelogModal.css'
-
-const LIGHT_RELEASE_FLOW_COLORS = [
-  '#f4c7a1',
-  '#ffd967',
-  '#bfe3c4',
-  '#d7edf6',
-  '#f4dfc8',
-  '#fff4d2',
-] as const
 
 interface ReleaseChangelogModalProps {
   isOpen: boolean
@@ -89,7 +79,7 @@ function ReleaseChangelogSidebar({ onClose }: { onClose: () => void }) {
 
   return (
     <aside className="release-changelog-sidebar">
-      <span className="release-changelog-logo" aria-label="Launey 0.1.5">
+      <span className="release-changelog-logo" aria-label={`Launey ${APP_VERSION}`}>
         <img
           src={theme === 'light' ? changelogLogoForLightTheme : changelogLogoForDarkTheme}
           alt=""
@@ -97,7 +87,7 @@ function ReleaseChangelogSidebar({ onClose }: { onClose: () => void }) {
       </span>
 
       <div className="release-changelog-intro">
-        <h2 id="release-changelog-title">Добро пожаловать<br />в Launey 0.1.5</h2>
+        <h2 id="release-changelog-title">Добро пожаловать<br />в Launey {APP_VERSION}</h2>
         <p>Новые возможности, обновлённые инструменты и более цельный визуальный стиль.</p>
       </div>
 
@@ -121,10 +111,10 @@ function ReleaseChangelogFeed({ onClose }: { onClose: () => void }) {
   return (
     <section className="release-changelog-feed">
       <div className="release-changelog-gradient release-changelog-gradient-dark" aria-hidden="true">
-        <FlowingGradientBackground colors={OUTRO_FLOW_COLORS} />
+        <div className="release-changelog-static-gradient" />
       </div>
       <div className="release-changelog-gradient release-changelog-gradient-light" aria-hidden="true">
-        <FlowingGradientBackground colors={LIGHT_RELEASE_FLOW_COLORS} />
+        <div className="release-changelog-static-gradient" />
       </div>
       <div className="release-changelog-feed-shade" aria-hidden="true" />
 

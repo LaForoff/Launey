@@ -11,32 +11,44 @@ import {
   type UIEvent as ReactUIEvent,
 } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import { createPortal } from 'react-dom'
 import {
   ArrowsClockwise,
   DownloadSimple,
+  FolderSimple,
   UploadSimple,
   X,
 } from '@phosphor-icons/react'
-import logo from '../../assets/logo.png'
 import sidebarAboutIcon from '../../assets/settings-sidebar/about.png'
-import sidebarSyncIcon from '../../assets/settings-sidebar/sync.png'
-import sidebarThemeIcon from '../../assets/settings-sidebar/theme.png'
+import sidebarSyncIcon from '../../assets/settings-redesign/sync.svg'
+import sidebarThemeIcon from '../../assets/settings-redesign/appearance.svg'
 import sidebarUpdateIcon from '../../assets/settings-sidebar/update.png'
-import sidebarWeatherIcon from '../../assets/settings-sidebar/weather.png'
+import sidebarWeatherIcon from '../../assets/settings-redesign/weather.svg'
+import weatherHeroIcon from '../../assets/settings-redesign/weather-hero.svg'
+import updateHeroIcon from '../../assets/settings-redesign/update-hero.svg'
+import languageIcon from '../../assets/settings-redesign/language.svg'
+import languageHeroIcon from '../../assets/settings-redesign/language-hero.svg'
+import selectArrow from '../../assets/settings-redesign/arrow-right.svg'
+import syncHeroIcon from '../../assets/settings-redesign/sync-hero.svg'
+import updateBadgeIcon from '../../assets/settings-redesign/info-badge.svg'
+import updateStatusIcon from '../../assets/settings-redesign/info-status.svg'
+import updateDownloadIcon from '../../assets/settings-redesign/download.svg'
+import { WHATS_NEW_OUTRO_PAGE } from './whatsNewData'
+import settingsLogo from '../../assets/settings-redesign/logo.png'
+import appearanceHeroIcon from '../../assets/settings-redesign/appearance-hero.svg'
 import themeDark from '../../assets/theme-dark.png'
 import themeLight from '../../assets/theme-light.png'
 import themeSystem from '../../assets/theme-system.png'
-import changelogLogoDark from '../../assets/whats-new/settings/launey-dark.png'
-import changelogLogoLight from '../../assets/whats-new/settings/launey-light.png'
-import { APP_VERSION, BUILD_INFO } from '../../config/buildInfo'
-import { DottedLogo } from '../ui/DottedLogo'
+import { APP_VERSION } from '../../config/buildInfo'
 import type { AppearanceTheme, AppSettings, SyncMeta } from '../../lib/settingsApi'
 import { formatDateTime } from '../../lib/formatBuildDate'
 import type { LauneyExportFile } from '../../lib/launeySync'
+import { listAutomaticBackups, openAutomaticBackupFolder, readAutomaticBackup, unpackAutomaticBackup, type AutomaticBackupStatus } from '../../lib/syncApi'
 import {
   downloadUpdateAsset,
   requestNativeUpdateCheck,
   requestNativeUpdateStatus,
+  getStoredCurrentReleaseDetails,
   type UpdateRelease,
 } from '../../lib/updateService'
 import { searchWeatherCities, type WeatherCitySuggestion } from '../../lib/weatherApi'
@@ -49,13 +61,18 @@ import {
   getModalBackdropAnimation,
 } from './modalMotion'
 import { Switch } from '../ui/Switch'
+import { getICloudSyncStatus, type ICloudSyncStatus } from '../../lib/syncApi'
 import { UpdateReleaseModalSurface } from './UpdateAvailableModal'
-import { FlowingGradientBackground } from './FlowingGradientBackground'
+import type { ICloudDriveState } from '../layout/Shell'
 import './SettingsWindow.css'
 
-export type SettingsSection = 'sync' | 'appearance' | 'weather' | 'about' | 'updates'
+export type SettingsSection = 'sync' | 'appearance' | 'language' | 'weather' | 'about' | 'updates'
 
 const SHOW_UPDATES_SECTION = true
+// Dynamic wallpaper remains an opt-in experiment in the codebase until its renderer
+// is replaced with a lightweight implementation.
+const SHOW_DYNAMIC_WALLPAPER_CONTROL = false
+const SHOW_APPEARANCE_THEME_CONTROL = false
 const LAST_SETTINGS_SECTION_STORAGE_KEY = 'launey:last-settings-section'
 const UPDATE_CHECK_STATUS_POLL_INTERVAL_MS = 700
 const UPDATE_CHECK_STATUS_TIMEOUT_MS = 120_000
@@ -82,7 +99,11 @@ interface SettingsWindowProps {
   onNotifySuccess: (text: string) => void
   onExport: () => Promise<void>
   onImport: (file: LauneyExportFile) => Promise<void>
-  onOpenWhatsNew: () => void
+  onICloudSync: (enabled: boolean) => Promise<void>
+  onICloudRestore: () => Promise<void>
+  onICloudUpload: () => Promise<void>
+  onICloudChangeFolder: () => Promise<void>
+  iCloudDriveState: ICloudDriveState
 }
 
 type SidebarItem = {
@@ -92,14 +113,15 @@ type SidebarItem = {
 }
 
 const BASE_SIDEBAR_ITEMS: SidebarItem[] = [
-  { id: 'sync', label: 'Синхронизация', icon: sidebarSyncIcon },
-  { id: 'appearance', label: 'Оформление', icon: sidebarThemeIcon },
+  { id: 'sync', label: 'iCloud и бэкап', icon: sidebarSyncIcon },
+  { id: 'appearance', label: 'Внешний вид', icon: sidebarThemeIcon },
+  { id: 'language', label: 'Язык и время', icon: languageIcon },
   { id: 'weather', label: 'Погода', icon: sidebarWeatherIcon },
   { id: 'updates', label: 'Обновления', icon: sidebarUpdateIcon },
   { id: 'about', label: 'О приложении', icon: sidebarAboutIcon },
 ]
 
-const SIDEBAR_ITEMS = BASE_SIDEBAR_ITEMS.filter(({ id }) => SHOW_UPDATES_SECTION || id !== 'updates')
+const SIDEBAR_ITEMS = BASE_SIDEBAR_ITEMS.filter(({ id }) => id !== 'about' && id !== 'updates')
 
 export function SettingsWindow({
   isOpen,
@@ -112,7 +134,11 @@ export function SettingsWindow({
   onNotifySuccess,
   onExport,
   onImport,
-  onOpenWhatsNew,
+  onICloudSync,
+  onICloudRestore,
+  onICloudUpload,
+  onICloudChangeFolder,
+  iCloudDriveState,
 }: SettingsWindowProps) {
   const shouldReduceMotion = Boolean(useReducedMotion())
 
@@ -130,7 +156,11 @@ export function SettingsWindow({
             onNotifySuccess={onNotifySuccess}
             onExport={onExport}
             onImport={onImport}
-            onOpenWhatsNew={onOpenWhatsNew}
+            onICloudSync={onICloudSync}
+            onICloudRestore={onICloudRestore}
+            onICloudUpload={onICloudUpload}
+            onICloudChangeFolder={onICloudChangeFolder}
+            iCloudDriveState={iCloudDriveState}
             shouldReduceMotion={shouldReduceMotion}
           />
         ) : null}
@@ -153,26 +183,58 @@ function SettingsWindowContent({
   onNotifySuccess,
   onExport,
   onImport,
-  onOpenWhatsNew,
+  onICloudSync,
+  onICloudRestore,
+  onICloudUpload,
+  onICloudChangeFolder,
+  iCloudDriveState,
   shouldReduceMotion,
 }: SettingsWindowContentProps) {
   const [activeSection, setActiveSection] = useState<SettingsSection>(() => {
     try {
       const storedSection = window.localStorage.getItem(LAST_SETTINGS_SECTION_STORAGE_KEY)
-      const isKnownSection = SIDEBAR_ITEMS.some(({ id }) => id === storedSection)
+      const isKnownSection = storedSection === 'about' || SIDEBAR_ITEMS.some(({ id }) => id === storedSection)
 
       return isKnownSection ? (storedSection as SettingsSection) : 'sync'
     } catch {
       return 'sync'
     }
   })
-  const [shouldAnimateAboutLogo, setShouldAnimateAboutLogo] = useState(false)
+  const [availableVersion, setAvailableVersion] = useState('')
+  const [isChecking, setIsChecking] = useState(false)
+  const updateCheckRunRef = useRef(0)
   const [isPreviewingWallpaper, setIsPreviewingWallpaper] = useState(false)
+  const [isImportConfirmationVisible, setIsImportConfirmationVisible] = useState(false)
   const [releaseNotesRelease, setReleaseNotesRelease] = useState<UpdateRelease | null>(null)
+
+  useEffect(() => {
+    let active = true
+    const refresh = () => { void requestNativeUpdateStatus().then((status) => { if (active) setAvailableVersion(status.availableVersion) }).catch(() => {}) }
+    refresh()
+    const timer = window.setInterval(refresh, 2000)
+    return () => { active = false; window.clearInterval(timer); updateCheckRunRef.current += 1 }
+  }, [])
+
+  async function handleCheckNow() {
+    if (isChecking) return
+    const runId = ++updateCheckRunRef.current
+    setIsChecking(true)
+    onNotifySuccess('Launey начал поиск новой версии')
+    try {
+      await requestNativeUpdateCheck()
+      await waitForNativeUpdateCheckToFinish(() => updateCheckRunRef.current !== runId)
+    } catch (error) {
+      console.error('[updates] native check failed', error)
+      onNotify('error', 'Не удалось открыть проверку обновлений')
+    } finally {
+      if (updateCheckRunRef.current === runId) setIsChecking(false)
+    }
+  }
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
+        if (isImportConfirmationVisible) return
         if (releaseNotesRelease) {
           setReleaseNotesRelease(null)
           return
@@ -184,7 +246,7 @@ function SettingsWindowContent({
 
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [onClose, releaseNotesRelease])
+  }, [onClose, releaseNotesRelease, isImportConfirmationVisible])
 
   useEffect(() => {
     if (!isPreviewingWallpaper) {
@@ -208,7 +270,6 @@ function SettingsWindowContent({
     if (requestedSection) {
       const nextSection = !SHOW_UPDATES_SECTION && requestedSection === 'updates' ? 'about' : requestedSection
       setActiveSection(nextSection)
-      setShouldAnimateAboutLogo(nextSection === 'about')
     }
   }, [requestedSection])
 
@@ -223,14 +284,12 @@ function SettingsWindowContent({
   const backgroundLabel = useMemo(() => getBackgroundLabel(draftSettings.background), [draftSettings.background])
 
   function handleBackdropPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
-    if (event.target === event.currentTarget) {
+    if (!isImportConfirmationVisible && event.target === event.currentTarget) {
       onClose()
     }
   }
 
   function handleSectionChange(section: SettingsSection) {
-    setShouldAnimateAboutLogo(section === 'about' && activeSection !== 'about')
-
     setActiveSection(section)
   }
 
@@ -251,6 +310,8 @@ function SettingsWindowContent({
           .filter(Boolean)
           .join(' ')}
         aria-label="Настройки"
+        aria-hidden={isImportConfirmationVisible || undefined}
+        style={{ visibility: isImportConfirmationVisible ? 'hidden' : 'visible' }}
         {...getCenteredModalAnimation(shouldReduceMotion)}
         transition={{ duration: shouldReduceMotion ? 0.18 : MODAL_DURATION, ease: MODAL_EASE }}
       >
@@ -271,6 +332,16 @@ function SettingsWindowContent({
               </button>
             ))}
           </nav>
+          <div className="settings-sidebar-footer">
+            {availableVersion ? <div className="settings-update-badge"><img src={updateBadgeIcon} alt="" />Доступна новая версия</div> : null}
+            <div className="settings-sidebar-app">
+              <button type="button" className="settings-sidebar-app-info" onClick={() => handleSectionChange('about')} aria-label="О приложении Launey">
+                <img src={settingsLogo} alt="" />
+                <span><strong>Launey</strong><small>Версия: {APP_VERSION}</small></span>
+              </button>
+              {availableVersion ? <button type="button" className="settings-sidebar-update" disabled={isChecking} onClick={() => void handleCheckNow()}>Обновить</button> : null}
+            </div>
+          </div>
         </aside>
 
         <div className="settings-content">
@@ -285,6 +356,12 @@ function SettingsWindowContent({
               onNotifySuccess={onNotifySuccess}
               onExport={onExport}
               onImport={onImport}
+              onICloudSync={onICloudSync}
+              onICloudRestore={onICloudRestore}
+              onICloudUpload={onICloudUpload}
+              onICloudChangeFolder={onICloudChangeFolder}
+              iCloudDriveState={iCloudDriveState}
+              onConfirmationVisibilityChange={setIsImportConfirmationVisible}
             />
           ) : null}
 
@@ -299,6 +376,10 @@ function SettingsWindowContent({
             />
           ) : null}
 
+          {activeSection === 'language' ? (
+            <LanguageSection language={draftSettings.language} timeZone={draftSettings.timeZone} onLanguageChange={(language) => onDraftSettingsChange((current) => ({ ...current, language }))} onTimeZoneChange={(timeZone) => onDraftSettingsChange((current) => ({ ...current, timeZone }))} />
+          ) : null}
+
           {activeSection === 'weather' ? (
             <WeatherSection
               weatherLocation={draftSettings.weatherLocation}
@@ -308,18 +389,14 @@ function SettingsWindowContent({
             />
           ) : null}
 
-          {activeSection === 'about' ? (
-            <AboutSection animateLogo={shouldAnimateAboutLogo} />
-          ) : null}
-          {SHOW_UPDATES_SECTION && activeSection === 'updates' ? (
+          {(activeSection === 'about' || (SHOW_UPDATES_SECTION && activeSection === 'updates')) ? (
             <UpdatesSection
               settings={draftSettings}
               onChangeSettings={onDraftSettingsChange}
-              onShowReleaseNotes={setReleaseNotesRelease}
-              onNotify={onNotify}
-              onNotifySuccess={onNotifySuccess}
-              onOpenWhatsNew={onOpenWhatsNew}
-            />
+              availableVersion={availableVersion}
+              isChecking={isChecking}
+              onCheckNow={handleCheckNow}
+              />
           ) : null}
         </div>
       </motion.section>
@@ -378,13 +455,101 @@ interface SyncSectionProps {
   onNotifySuccess: (text: string) => void
   onExport: () => Promise<void>
   onImport: (file: LauneyExportFile) => Promise<void>
+  onICloudSync: (enabled: boolean) => Promise<void>
+  onICloudRestore: () => Promise<void>
+  onICloudUpload: () => Promise<void>
+  onICloudChangeFolder: () => Promise<void>
+  iCloudDriveState: ICloudDriveState
+  onConfirmationVisibilityChange: (visible: boolean) => void
 }
 
-function SyncSection({ syncMeta, onNotify, onNotifySuccess, onExport, onImport }: SyncSectionProps) {
+function SyncSection({ syncMeta, onNotify, onNotifySuccess, onExport, onImport, onICloudSync, onICloudRestore, onICloudUpload, onICloudChangeFolder, iCloudDriveState, onConfirmationVisibilityChange }: SyncSectionProps) {
   const shouldReduceMotion = Boolean(useReducedMotion())
   const [isExporting, setIsExporting] = useState(false)
   const [isImporting, setIsImporting] = useState(false)
   const [pendingFile, setPendingFile] = useState<LauneyExportFile | null>(null)
+  const [pendingBackupName, setPendingBackupName] = useState<string | null>(null)
+  const [backupStatus, setBackupStatus] = useState<AutomaticBackupStatus | null>(null)
+  const [backupStatusFailed, setBackupStatusFailed] = useState(false)
+  const [loadingBackup, setLoadingBackup] = useState<string | null>(null)
+  const [isICloudWorking, setIsICloudWorking] = useState(false)
+  const [iCloudStatus, setICloudStatus] = useState<ICloudSyncStatus | null>(null)
+  const displayedICloudSyncAt = iCloudStatus?.updatedAt ?? syncMeta.lastICloudSyncAt
+
+  useEffect(() => {
+    let active = true
+    const refresh = () => {
+      void listAutomaticBackups().then((status) => {
+        if (active) { setBackupStatus(status); setBackupStatusFailed(false) }
+      }).catch(() => { if (active) setBackupStatusFailed(true) })
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 30_000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [])
+
+  useEffect(() => {
+    if (!syncMeta.iCloudEnabled) {
+      setICloudStatus(null)
+      return
+    }
+    void getICloudSyncStatus().then(setICloudStatus).catch(() => setICloudStatus(null))
+  }, [syncMeta.iCloudEnabled, syncMeta.lastICloudSyncAt])
+
+  async function handleICloudToggle() {
+    if (isICloudWorking) return
+    try {
+      setIsICloudWorking(true)
+      await onICloudSync(!syncMeta.iCloudEnabled)
+      onNotifySuccess(syncMeta.iCloudEnabled ? 'Синхронизация iCloud Drive выключена' : 'Синхронизация iCloud Drive включена')
+    } catch {
+      onNotify('error', 'Не удалось подключить iCloud. Проверьте вход в учётную запись.')
+    } finally {
+      setIsICloudWorking(false)
+    }
+  }
+
+  async function handleICloudRestore() {
+    if (isICloudWorking) return
+    try {
+      setIsICloudWorking(true)
+      await onICloudRestore()
+      onNotifySuccess('Данные загружены из iCloud')
+      window.setTimeout(() => window.location.reload(), 400)
+    } catch {
+      onNotify('warning', 'В iCloud пока нет данных Launey')
+    } finally {
+      setIsICloudWorking(false)
+    }
+  }
+
+  async function handleICloudUpload() {
+    if (isICloudWorking) return
+    try {
+      setIsICloudWorking(true)
+      await onICloudUpload()
+      const status = await getICloudSyncStatus()
+      setICloudStatus(status)
+      onNotifySuccess('Данные выгружены в iCloud')
+    } catch {
+      onNotify('error', 'Не удалось выгрузить данные в iCloud')
+    } finally {
+      setIsICloudWorking(false)
+    }
+  }
+
+  async function handleICloudChangeFolder() {
+    if (isICloudWorking) return
+    try {
+      setIsICloudWorking(true)
+      await onICloudChangeFolder()
+      setICloudStatus(await getICloudSyncStatus())
+    } catch {
+      onNotify('error', 'Не удалось сменить папку iCloud Drive')
+    } finally {
+      setIsICloudWorking(false)
+    }
+  }
 
   async function handleExport() {
     if (isExporting || isImporting) {
@@ -404,15 +569,31 @@ function SyncSection({ syncMeta, onNotify, onNotifySuccess, onExport, onImport }
 
   async function handleImportFile(file: File) {
     try {
-      const rawText = await file.text()
-      const parsed = JSON.parse(rawText) as LauneyExportFile
+      const parsed = file.name.toLowerCase().endsWith('.zip')
+        ? await unpackAutomaticBackup(file)
+        : JSON.parse(await file.text()) as LauneyExportFile
       if (!parsed || parsed.app !== 'Launey' || !Array.isArray(parsed.spaces)) {
         throw new Error('invalid-file')
       }
+      setPendingBackupName(null)
+      onConfirmationVisibilityChange(true)
       setPendingFile(parsed)
     } catch {
       onNotify('error', 'Файл импорта повреждён')
     }
+  }
+
+  async function prepareBackupRestore(name: string) {
+    if (loadingBackup || isImporting || isExporting) return
+    setLoadingBackup(name)
+    try {
+      const file = await readAutomaticBackup(name)
+      setPendingBackupName(name)
+      onConfirmationVisibilityChange(true)
+      setPendingFile(file)
+    } catch {
+      onNotify('error', 'Не удалось прочитать резервную копию')
+    } finally { setLoadingBackup(null) }
   }
 
   async function confirmImport() {
@@ -439,17 +620,98 @@ function SyncSection({ syncMeta, onNotify, onNotifySuccess, onExport, onImport }
     <>
       <SettingsSectionShell>
         <header className="settings-section-header">
-          <h2>Синхронизация</h2>
+          <h2>iCloud и бэкап</h2>
         </header>
 
         <div className="settings-info-card settings-hero-card">
-          <img src={sidebarSyncIcon} alt="" aria-hidden="true" />
+          <img src={syncHeroIcon} alt="" aria-hidden="true" />
           <p>
             Сохраняйте и переносите свои пространства, папки и URL между устройствами.
           </p>
         </div>
 
         <div className="settings-stack settings-sync-stack">
+          <article className={`settings-card settings-card-split ${syncMeta.iCloudEnabled ? '' : 'settings-icloud-card-inactive'}`}>
+            <div className="settings-card-copy">
+              <div className="settings-icloud-title-row">
+                <h3>iCloud Drive</h3>
+              </div>
+              <p>
+                Синхронизируйте пространства и настройки между своими Mac.
+              </p>
+              <span className="settings-card-meta settings-icloud-meta">
+                <span className={`settings-icloud-status is-${syncMeta.iCloudEnabled ? iCloudDriveState : 'inactive'}`}>
+                  <i aria-hidden="true" />{getICloudStateLabel(syncMeta.iCloudEnabled ? iCloudDriveState : 'inactive')}
+                </span>
+                {syncMeta.iCloudEnabled && displayedICloudSyncAt ? (
+                  <span className="settings-icloud-last-sync">
+                    <ArrowsClockwise size={14} weight="bold" aria-hidden="true" />
+                    {formatDateTime(displayedICloudSyncAt)}
+                  </span>
+                ) : null}
+              </span>
+              {syncMeta.iCloudEnabled && iCloudStatus?.folderPath ? (
+                <span className="settings-icloud-path" title={iCloudStatus.folderPath}>
+                  <span>{iCloudStatus.folderPath}</span>
+                </span>
+              ) : null}
+            </div>
+            <div className="settings-card-actions">
+              <Switch
+                checked={syncMeta.iCloudEnabled}
+                disabled={isICloudWorking}
+                onChange={() => void handleICloudToggle()}
+                ariaLabel="Включить синхронизацию iCloud Drive"
+              />
+            </div>
+            {syncMeta.iCloudEnabled ? (
+              <div className="settings-icloud-actions">
+                <button type="button" className="settings-inline-button settings-icloud-download" onClick={() => void handleICloudRestore()} disabled={isICloudWorking || iCloudDriveState !== 'remoteChanges'}>
+                  <DownloadSimple size={15} weight="bold" /><span>Загрузить</span>
+                </button>
+                <button type="button" className="settings-inline-button settings-icloud-upload" onClick={() => void handleICloudUpload()} disabled={isICloudWorking || iCloudDriveState === 'current'}>
+                  <UploadSimple size={15} weight="bold" /><span>Выгрузить</span>
+                </button>
+                <button type="button" className="settings-inline-button settings-icloud-change-folder" onClick={() => void handleICloudChangeFolder()} disabled={isICloudWorking}>
+                  <FolderSimple size={15} weight="fill" /><span>Сменить папку</span>
+                </button>
+              </div>
+            ) : null}
+          </article>
+
+          <article className="settings-card settings-card-split settings-backup-card">
+            <div className="settings-card-copy">
+              <h3>Автосохранение</h3>
+              <p>Лони сохраняет до трёх ежедневных копий на этом Mac, когда приложение открыто.</p>
+              {backupStatus?.folderPath ? (
+                <button type="button" className="settings-icloud-path settings-backup-path" title={backupStatus.folderPath} onClick={() => { void openAutomaticBackupFolder().catch(() => onNotify('error', 'Не удалось открыть папку с копиями')) }}>
+                  <span>{backupStatus.folderPath}</span>
+                </button>
+              ) : <span className="settings-card-meta">{backupStatusFailed ? 'Папка недоступна' : 'Загружаем папку…'}</span>}
+            </div>
+            <button className="settings-inline-button settings-backup-folder-button" type="button" onClick={() => {
+              void openAutomaticBackupFolder().catch(() => onNotify('error', 'Не удалось открыть папку с копиями'))
+            }}>
+              <FolderSimple size={15} weight="fill" />
+              <span>Открыть папку</span>
+            </button>
+            {backupStatus?.backups.length ? (
+              <div className="settings-backup-list" aria-label="Резервные копии">
+                {backupStatus.backups.map((backup) => (
+                  <div className="settings-backup-row" key={backup.name}>
+                    <div className="settings-backup-row-copy">
+                      <span className="settings-backup-row-title">Резервная копия</span>
+                      <span className="settings-backup-row-date">{formatDateTime(backup.createdAt)}</span>
+                    </div>
+                    <button type="button" className="settings-backup-restore" disabled={Boolean(loadingBackup) || isImporting || isExporting} onClick={() => void prepareBackupRestore(backup.name)}>
+                      {loadingBackup === backup.name ? 'Открываем…' : 'Восстановить'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : backupStatus ? <p className="settings-backup-empty">Копий пока нет</p> : null}
+          </article>
+
           <article className="settings-card settings-card-split">
             <div className="settings-card-copy">
               <h3>Экспорт</h3>
@@ -479,7 +741,7 @@ function SyncSection({ syncMeta, onNotify, onNotifySuccess, onExport, onImport }
               <span>{isImporting ? 'Импорт…' : 'Импорт'}</span>
               <input
                 type="file"
-                accept=".launeyexport,application/json"
+                accept=".launeyexport,.zip,application/json,application/zip"
                 disabled={isExporting || isImporting}
                 onChange={(event) => {
                   const file = event.target.files?.[0]
@@ -494,7 +756,7 @@ function SyncSection({ syncMeta, onNotify, onNotifySuccess, onExport, onImport }
         </div>
       </SettingsSectionShell>
       <ModalPortal>
-        <AnimatePresence>
+        <AnimatePresence onExitComplete={() => onConfirmationVisibilityChange(false)}>
           {pendingFile ? (
             <motion.div
               className="modal-backdrop modal-backdrop-strong"
@@ -508,17 +770,17 @@ function SyncSection({ syncMeta, onNotify, onNotifySuccess, onExport, onImport }
                 transition={{ duration: shouldReduceMotion ? 0.18 : MODAL_DURATION, ease: MODAL_EASE }}
               >
                 <div className="modal-header">
-                  <h2>Импортировать данные?</h2>
+                  <h2>{pendingBackupName ? 'Восстановить копию?' : 'Импортировать данные?'}</h2>
                 </div>
                 <p className="delete-url-text">
-                  Импорт заменит текущие пространства и настройки. Продолжить?
+                  {pendingBackupName ? 'Восстановление заменит текущие пространства и настройки. Продолжить?' : 'Импорт заменит текущие пространства и настройки. Продолжить?'}
                 </p>
                 <div className="modal-actions">
                   <button className="modal-button modal-button-secondary" type="button" onClick={() => setPendingFile(null)} disabled={isImporting}>
                     Отмена
                   </button>
                   <button className="modal-button modal-button-danger" type="button" onClick={() => void confirmImport()} disabled={isImporting}>
-                    Импортировать
+                    {pendingBackupName ? 'Восстановить' : 'Импортировать'}
                   </button>
                 </div>
               </motion.section>
@@ -528,6 +790,16 @@ function SyncSection({ syncMeta, onNotify, onNotifySuccess, onExport, onImport }
       </ModalPortal>
     </>
   )
+}
+
+function getICloudStateLabel(state: ICloudDriveState) {
+  switch (state) {
+    case 'remoteChanges': return 'Есть изменения'
+    case 'localChanges': return 'Не выгружено'
+    case 'error': return 'Ошибка'
+    case 'inactive': return 'Синхронизация выключена'
+    default: return 'Актуально'
+  }
 }
 
 interface AppearanceSectionProps {
@@ -557,19 +829,101 @@ function AppearanceSection({
   onPreviewStart,
   onPreviewEnd,
 }: AppearanceSectionProps) {
+  const [previewBlur, setPreviewBlur] = useState(settings.backgroundBlur)
+  const [previewDim, setPreviewDim] = useState(settings.backgroundDim)
+
+  useEffect(() => {
+    setPreviewBlur(settings.backgroundBlur)
+    setPreviewDim(settings.backgroundDim)
+  }, [settings.backgroundBlur, settings.backgroundDim])
+
   return (
     <SettingsSectionShell className="settings-section-appearance">
       <header className="settings-section-header">
-        <h2>Оформление</h2>
+        <h2>Внешний вид</h2>
       </header>
 
       <div className="settings-info-card settings-hero-card">
-        <img src={sidebarThemeIcon} alt="" aria-hidden="true" />
+        <img src={appearanceHeroIcon} alt="" aria-hidden="true" />
         <p>
           Настраивайте внешний вид интерфейса в соответствии со своими предпочтениями.
         </p>
       </div>
 
+      <article className="settings-card settings-wallpaper-card">
+        <div className="settings-background-row">
+          <div className="settings-background-copy">
+            <span className="settings-field-label">Используемый фон</span>
+            <strong>{backgroundLabel}</strong>
+          </div>
+          <div className="settings-background-actions">
+            <button type="button" className="settings-inline-button" onClick={onOpenBackgroundPicker}>
+              Изменить фон
+            </button>
+            {settings.background.type !== 'default' ? (
+              <button
+                type="button"
+                className="settings-inline-button"
+                onClick={() => {
+                  onChangeSettings((current) => ({
+                    ...current,
+                    background: { type: 'default' },
+                    backgroundBlur: 0,
+                    backgroundDim: 0,
+                  }))
+                }}
+              >
+                Сбросить
+              </button>
+            ) : null}
+          </div>
+        </div>
+        {SHOW_DYNAMIC_WALLPAPER_CONTROL && settings.background.type === 'default' ? (
+          <div className="settings-dynamic-background-toggle">
+            <span>Динамический фон</span>
+            <Switch
+              checked={settings.dynamicBackground}
+              onChange={() => onChangeSettings((current) => ({ ...current, dynamicBackground: !current.dynamicBackground }))}
+              ariaLabel="Включить динамический фон"
+            />
+          </div>
+        ) : null}
+
+        <div className="settings-slider-row">
+          <span className="settings-slider-label">Размытие фона</span>
+          <span className="settings-slider-value">{previewBlur}%</span>
+          <SettingsSlider
+            ariaLabel="Размытие фона"
+            min={0}
+            max={100}
+            value={previewBlur}
+            onInteractionStart={onPreviewStart}
+            onInteractionEnd={onPreviewEnd}
+            onChange={(value) => {
+              setPreviewBlur(value)
+              onChangeSettings((current) => ({ ...current, backgroundBlur: value }))
+            }}
+          />
+        </div>
+
+        <div className="settings-slider-row">
+          <span className="settings-slider-label">Затемнение фона</span>
+          <span className="settings-slider-value">{previewDim}%</span>
+          <SettingsSlider
+            ariaLabel="Затемнение фона"
+            min={0}
+            max={100}
+            value={previewDim}
+            onInteractionStart={onPreviewStart}
+            onInteractionEnd={onPreviewEnd}
+            onChange={(value) => {
+              setPreviewDim(value)
+              onChangeSettings((current) => ({ ...current, backgroundDim: value }))
+            }}
+          />
+        </div>
+      </article>
+      {SHOW_APPEARANCE_THEME_CONTROL ? (
       <article className="settings-card settings-theme-card">
         <h3>Оформление</h3>
         <div className="settings-theme-options" role="radiogroup" aria-label="Тема интерфейса">
@@ -594,50 +948,8 @@ function AppearanceSection({
           })}
         </div>
       </article>
+      ) : null}
 
-      <article className="settings-card settings-wallpaper-card">
-        <div className="settings-background-row">
-          <div className="settings-background-copy">
-            <span className="settings-field-label">Используемый фон</span>
-            <strong>{backgroundLabel}</strong>
-          </div>
-          <button type="button" className="settings-inline-button" onClick={onOpenBackgroundPicker}>
-            Изменить фон
-          </button>
-        </div>
-
-        <div className="settings-slider-row">
-          <span className="settings-slider-label">Размытие фона</span>
-          <span className="settings-slider-value">{settings.backgroundBlur}%</span>
-          <SettingsSlider
-            ariaLabel="Размытие фона"
-            min={0}
-            max={100}
-            value={settings.backgroundBlur}
-            onInteractionStart={onPreviewStart}
-            onInteractionEnd={onPreviewEnd}
-            onChange={(nextValue) => {
-              onChangeSettings((current) => ({ ...current, backgroundBlur: nextValue }))
-            }}
-          />
-        </div>
-
-        <div className="settings-slider-row">
-          <span className="settings-slider-label">Затемнение фона</span>
-          <span className="settings-slider-value">{settings.backgroundDim}%</span>
-          <SettingsSlider
-            ariaLabel="Затемнение фона"
-            min={0}
-            max={100}
-            value={settings.backgroundDim}
-            onInteractionStart={onPreviewStart}
-            onInteractionEnd={onPreviewEnd}
-            onChange={(nextValue) => {
-              onChangeSettings((current) => ({ ...current, backgroundDim: nextValue }))
-            }}
-          />
-        </div>
-      </article>
     </SettingsSectionShell>
   )
 }
@@ -732,6 +1044,101 @@ function SettingsSlider({
   )
 }
 
+type SettingsSelectOption = { value: string; label: string }
+function SettingsSelect({ id, value, options, onChange, compact = false }: { id: string; value: string; options: SettingsSelectOption[]; onChange: (value: string) => void; compact?: boolean }) {
+  const [open, setOpen] = useState(false)
+  const [active, setActive] = useState(0)
+  const [position, setPosition] = useState<CSSProperties>({})
+  const trigger = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  const selected = Math.max(0, options.findIndex((option) => option.value === value))
+  useEffect(() => {
+    if (!open) return
+    function updatePosition() {
+      const rect = trigger.current?.getBoundingClientRect()
+      if (!rect) return
+      const below = window.innerHeight - rect.bottom - 12
+      const above = rect.top - 12
+      const upwards = below < 160 && above > below
+      setPosition({ left: rect.left, width: rect.width, maxHeight: Math.max(60, Math.min(280, (upwards ? above : below) - 4)), ...(upwards ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }) })
+    }
+    function outside(event: PointerEvent) {
+      const target = event.target as Node
+      if (!trigger.current?.contains(target) && !menu.current?.contains(target)) setOpen(false)
+    }
+    updatePosition()
+    document.addEventListener('pointerdown', outside)
+    window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', updatePosition, true)
+    return () => { document.removeEventListener('pointerdown', outside); window.removeEventListener('resize', updatePosition); window.removeEventListener('scroll', updatePosition, true) }
+  }, [open])
+  useEffect(() => { if (open) menu.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' }) }, [open, active])
+  function show() { setActive(selected); setOpen(true) }
+  function keys(event: ReactKeyboardEvent<HTMLButtonElement>) {
+    if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setOpen(false) }
+    else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); if (!open) show(); else setActive((index) => Math.max(0, Math.min(options.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))) }
+    else if (open && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onChange(options[active].value); setOpen(false) }
+    else if (open && (event.key === 'Home' || event.key === 'End')) { event.preventDefault(); setActive(event.key === 'Home' ? 0 : options.length - 1) }
+    else if (event.key === 'Tab') setOpen(false)
+  }
+  return <div className={compact ? 'settings-app-language-select' : 'settings-custom-select'}>
+    <button ref={trigger} type="button" className="settings-language-trigger" aria-labelledby={`${id}-label ${id}-value`} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? `${id}-list` : undefined} onClick={() => open ? setOpen(false) : show()} onKeyDown={keys}>
+      <span id={`${id}-value`}>{options[selected]?.label}</span><img src={selectArrow} alt="" aria-hidden="true" />
+    </button>
+    {open ? createPortal(<div ref={menu} id={`${id}-list`} className="settings-language-menu" style={position} role="listbox" aria-labelledby={`${id}-label`}>
+      {options.map((option, index) => <button key={option.value} type="button" role="option" tabIndex={-1} aria-selected={value === option.value} data-active={index === active} onMouseMove={() => setActive(index)} onClick={() => { onChange(option.value); setOpen(false); trigger.current?.focus() }}><span>{option.label}</span>{value === option.value ? <span aria-hidden="true">✓</span> : null}</button>)}
+    </div>, document.body) : null}
+  </div>
+}
+
+function LanguageSection({ language, timeZone, onLanguageChange, onTimeZoneChange }: { language: 'ru' | 'en'; timeZone: string; onLanguageChange: (value: 'ru' | 'en') => void; onTimeZoneChange: (value: string) => void }) {
+  const zones = useMemo(() => {
+    const supported = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : []
+    return timeZone !== 'system' && !supported.includes(timeZone) ? [timeZone, ...supported] : supported
+  }, [timeZone])
+  const systemZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const options = useMemo(() => {
+    const labels = zones.map((zone) => ({ zone, label: formatTimeZoneLabel(zone) }))
+    const counts = new Map<string, number>()
+    labels.forEach(({ label }) => counts.set(label, (counts.get(label) ?? 0) + 1))
+    return labels.map(({ zone, label }) => ({ zone, label: (counts.get(label) ?? 0) > 1 ? `${label} — ${zone.replaceAll('_', ' ')}` : label }))
+  }, [zones])
+  return (
+    <SettingsSectionShell className="settings-section-language">
+      <header className="settings-section-header"><h2>Язык и время</h2></header>
+      <div className="settings-info-card settings-hero-card">
+        <img src={languageHeroIcon} alt="" aria-hidden="true" />
+        <p>Настройте язык интерфейса и часовой пояс.</p>
+      </div>
+      <article className="settings-card settings-language-card">
+        <div className="settings-language-row">
+          <span id="settings-app-language-label" className="settings-language-label">Язык приложения</span>
+          <SettingsSelect id="settings-app-language" value={language} compact options={[{ value: 'ru', label: 'Русский' }, { value: 'en', label: 'English' }]} onChange={(value) => onLanguageChange(value === 'en' ? 'en' : 'ru')} />
+          <small>Перевод интерфейса на английский пока не завершён.</small>
+        </div>
+        <div className="settings-language-row">
+          <span id="settings-time-zone-label" className="settings-language-label">Часовой пояс</span>
+          <SettingsSelect id="settings-time-zone" value={timeZone} options={[{ value: 'system', label: `${formatTimeZoneLabel(systemZone)} · системный` }, ...options.map(({ zone, label }) => ({ value: zone, label }))]} onChange={onTimeZoneChange} />
+        </div>
+      </article>
+    </SettingsSectionShell>
+  )
+}
+
+function formatTimeZoneLabel(timeZone: string): string {
+  try {
+    const now = new Date()
+    const offset = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'shortOffset' })
+      .formatToParts(now).find((part) => part.type === 'timeZoneName')?.value ?? 'GMT'
+    const location = new Intl.DateTimeFormat('ru-RU', { timeZone, timeZoneName: 'longGeneric' })
+      .formatToParts(now).find((part) => part.type === 'timeZoneName')?.value
+      ?.replace(/,\s*(стандартное|летнее) время$/i, '') ?? timeZone.replaceAll('_', ' ')
+    return `${offset} (${location})`
+  } catch {
+    return timeZone.replaceAll('_', ' ')
+  }
+}
+
 interface WeatherSectionProps {
   weatherLocation: string
   onChange: (value: string) => void
@@ -808,13 +1215,13 @@ function WeatherSection({ weatherLocation, onChange }: WeatherSectionProps) {
       </header>
 
       <div className="settings-info-card settings-hero-card">
-        <img src={sidebarWeatherIcon} alt="" aria-hidden="true" />
-        <p>Следите за погодой и температурой прямо на стартовом экране.</p>
+        <img src={weatherHeroIcon} alt="" aria-hidden="true" />
+        <p>Следите за актуальной погодой и температурой прямо на стартовом экране.</p>
       </div>
 
       <article className="settings-card">
         <label className="settings-input-block" htmlFor="settings-weather-location">
-          <span className="settings-field-label">Город</span>
+          <span className="settings-weather-label">Местоположение</span>
           <div className="settings-city-field">
             <input
               id="settings-weather-location"
@@ -861,44 +1268,6 @@ function WeatherSection({ weatherLocation, onChange }: WeatherSectionProps) {
   )
 }
 
-function AboutSection({ animateLogo }: { animateLogo: boolean }) {
-  return (
-    <SettingsSectionShell className="settings-section-about">
-      <header className="settings-section-header">
-        <h2>О приложении</h2>
-      </header>
-
-      <div className="settings-about-center">
-        <DottedLogo
-          className="settings-about-dotted-logo"
-          gridSize={3}
-          animate={animateLogo}
-          staggerMs={125}
-          revealDurationMs={420}
-        />
-        <h3>{BUILD_INFO.appName}</h3>
-        <p className="settings-about-version">ver: {APP_VERSION}</p>
-        <p className="settings-about-description">
-          Персональная стартовая страница в стиле Apple Launchpad, превращающая обычные
-          закладки в удобное и визуально цельное рабочее пространство с плавными анимациями и
-          глубокой кастомизацией.
-        </p>
-      </div>
-
-      <div className="settings-about-footer">
-        <a
-          href="https://designby4roff.com"
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label="Открыть сайт designby4roff"
-        >
-          <img src={logo} alt="designby4roff" />
-        </a>
-      </div>
-    </SettingsSectionShell>
-  )
-}
-
 function delay(ms: number) {
   return new Promise((resolve) => window.setTimeout(resolve, ms))
 }
@@ -924,68 +1293,37 @@ async function waitForNativeUpdateCheckToFinish(shouldCancel: () => boolean) {
 interface UpdatesSectionProps {
   settings: AppSettings
   onChangeSettings: (updater: (current: AppSettings) => AppSettings) => void
-  onShowReleaseNotes: (release: UpdateRelease) => void
-  onNotify: (type: 'warning' | 'error', text: string) => void
-  onNotifySuccess: (text: string) => void
-  onOpenWhatsNew: () => void
+  availableVersion: string
+  isChecking: boolean
+  onCheckNow: () => Promise<void>
 }
 
-function UpdatesSection({
-  settings,
-  onChangeSettings,
-  onNotify,
-  onNotifySuccess,
-  onOpenWhatsNew,
-}: UpdatesSectionProps) {
-  const [isChecking, setIsChecking] = useState(false)
-  const updateCheckRunRef = useRef(0)
-
-  useEffect(() => {
-    return () => {
-      updateCheckRunRef.current += 1
-    }
-  }, [])
-
-  async function handleCheckNow() {
-    if (isChecking) {
-      return
-    }
-
-    const runId = updateCheckRunRef.current + 1
-    updateCheckRunRef.current = runId
-    setIsChecking(true)
-    onNotifySuccess('Launey начал поиск новой версии')
-
-    try {
-      await requestNativeUpdateCheck()
-      await waitForNativeUpdateCheckToFinish(() => updateCheckRunRef.current !== runId)
-    } catch (error) {
-      console.error('[updates] native check failed', error)
-      onNotify('error', 'Не удалось открыть проверку обновлений')
-    } finally {
-      if (updateCheckRunRef.current === runId) {
-        setIsChecking(false)
-      }
-    }
-  }
+function UpdatesSection({ settings, onChangeSettings, availableVersion, isChecking, onCheckNow }: UpdatesSectionProps) {
+  const [currentRelease] = useState(() => {
+    const release = getStoredCurrentReleaseDetails()
+    return release?.version === APP_VERSION ? release : null
+  })
+  const bundledNotes = WHATS_NEW_OUTRO_PAGE.type === 'outro' && WHATS_NEW_OUTRO_PAGE.outro.version === APP_VERSION
+    ? WHATS_NEW_OUTRO_PAGE.outro.messages : []
+  const releaseNotes = currentRelease?.releaseNotes.length ? currentRelease.releaseNotes : bundledNotes
 
   return (
     <SettingsSectionShell className="settings-section-updates">
       <header className="settings-section-header">
-        <h2>Обновления</h2>
+        <h2>О программе</h2>
       </header>
 
       <div className="settings-info-card settings-hero-card settings-updates-hero-card">
-        <img src={sidebarUpdateIcon} alt="" aria-hidden="true" />
-        <p>Проверяйте наличие новых версий и устанавливайте последние обновления.</p>
+        <img src={updateHeroIcon} alt="" aria-hidden="true" />
+        <p>Узнавайте о новых версиях, просматривайте список изменений и поддерживайте приложение в актуальном состоянии.</p>
       </div>
 
       <div className="settings-updates-stack">
         <article className="settings-card settings-update-card">
           <div className="settings-update-card-main">
             <div className="settings-update-copy">
-              <span>Установленная версия</span>
-              <strong>Launey {APP_VERSION}</strong>
+              <span>{availableVersion ? <><img className="settings-update-status-icon-asset" src={updateStatusIcon} alt="" />Доступна новая версия</> : 'Установленная версия'}</span>
+              <strong>Launey {availableVersion || APP_VERSION}</strong>
             </div>
 
             <button
@@ -993,21 +1331,22 @@ function UpdatesSection({
               className={
                 isChecking
                   ? 'settings-inline-button settings-update-check-button is-checking'
-                  : 'settings-inline-button settings-update-check-button'
+                  : availableVersion ? 'settings-inline-button settings-update-check-button is-available' : 'settings-inline-button settings-update-check-button'
               }
               disabled={isChecking}
-              onClick={() => void handleCheckNow()}
-              aria-label={isChecking ? 'Поиск обновлений' : 'Проверить обновления'}
+              onClick={() => void onCheckNow()}
+              aria-label={isChecking ? 'Поиск обновлений' : availableVersion ? 'Установить обновление' : 'Проверить обновления'}
             >
-              <ArrowsClockwise size={14} weight="bold" aria-hidden="true" />
-              <span>{isChecking ? 'Поиск обновлений' : 'Проверить обновления'}</span>
+              {availableVersion ? <img src={updateDownloadIcon} alt="" /> : <ArrowsClockwise size={14} weight="bold" aria-hidden="true" />}
+              <span>{isChecking ? 'Поиск обновлений' : availableVersion ? 'Установить' : 'Проверить сейчас'}</span>
             </button>
           </div>
 
+          {availableVersion ? <div className="settings-current-version">Текущая версия: {APP_VERSION}</div> : null}
           <div className="settings-update-divider" />
 
           <div className="frame-toggle-row settings-update-toggle">
-            <span>Проверять при открытии</span>
+            <span>Проверять обновления при открытии</span>
             <Switch
               checked={settings.checkUpdatesOnOpen}
               onChange={() =>
@@ -1021,34 +1360,16 @@ function UpdatesSection({
           </div>
         </article>
 
-        <ChangelogCard onOpen={onOpenWhatsNew} />
+        <article className="settings-card settings-release-list">
+          <h3>Изменения в версии {APP_VERSION}:</h3>
+          {releaseNotes.length ? (
+            <ul tabIndex={0} aria-label="Список изменений">{releaseNotes.map((note, index) => <li key={`${index}-${note}`}>{note}</li>)}</ul>
+          ) : (
+            <p>Список изменений пока недоступен.</p>
+          )}
+        </article>
       </div>
     </SettingsSectionShell>
-  )
-}
-
-function ChangelogCard({ onOpen }: { onOpen: () => void }) {
-  return (
-    <article className="settings-card settings-changelog-card">
-      <div className="settings-changelog-card-visual">
-        <FlowingGradientBackground />
-        <div className="settings-changelog-card-surface" />
-        <div className="settings-changelog-card-content">
-          <span className="settings-changelog-logo">
-            <img className="settings-changelog-logo-dark" src={changelogLogoDark} alt={`Launey ${APP_VERSION}`} />
-            <img className="settings-changelog-logo-light" src={changelogLogoLight} alt={`Launey ${APP_VERSION}`} />
-          </span>
-          <p>Именно здесь можно погрузиться во все новые изменения</p>
-          <button
-            type="button"
-            className="settings-inline-button modal-button-primary settings-changelog-button"
-            onClick={onOpen}
-          >
-            Узнать больше
-          </button>
-        </div>
-      </div>
-    </article>
   )
 }
 

@@ -3,7 +3,6 @@ import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'framer-m
 import { WhatsNewIntroPage } from './WhatsNewIntroPage'
 import { WhatsNewStepPage } from './WhatsNewFeaturePage'
 import { WhatsNewOutroPage } from './WhatsNewOutroPage'
-import { FlowingGradientBackground } from './FlowingGradientBackground'
 import type { WhatsNewPageData } from './whatsNewData'
 import { WHATS_NEW_INTRO_PAGE, WHATS_NEW_STEP_PAGES } from './whatsNewData'
 import './AddUrlModal.css'
@@ -30,7 +29,7 @@ export function WhatsNewModal({ page = WHATS_NEW_INTRO_PAGE, onClose, onLearnMor
         alt=""
         aria-hidden="true"
       />
-      <FlowingGradientBackground />
+      <div className="whats-new-static-gradient" aria-hidden="true" />
       <div className="whats-new-intro-gradient" aria-hidden="true" />
 
       {detailBrand ? (

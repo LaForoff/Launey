@@ -2,7 +2,7 @@
   --context-menu-text: rgba(255, 255, 255, 0.92);
   --context-menu-muted: rgba(255, 255, 255, 0.72);
   --context-menu-disabled: rgba(255, 255, 255, 0.36);
-  --context-menu-panel-background: rgba(18, 18, 24, 0.72);
+  --context-menu-panel-background: linear-gradient(180deg, rgba(82, 82, 82, 0.2), rgba(20, 20, 20, 0.2)), rgba(255, 255, 255, 0.1);
   --context-menu-panel-border: rgba(255, 255, 255, 0.1);
   --context-menu-hover-background: rgba(255, 255, 255, 0.07);
   --context-menu-active-background: rgba(255, 255, 255, 0.09);
@@ -25,8 +25,8 @@
   border-radius: 17px;
   background: var(--context-menu-panel-background);
   box-shadow: var(--context-menu-shadow);
-  -webkit-backdrop-filter: blur(24px) saturate(1.15);
-  backdrop-filter: blur(24px) saturate(1.15);
+  -webkit-backdrop-filter: blur(100px) saturate(1.15);
+  backdrop-filter: blur(100px) saturate(1.15);
   overflow: hidden;
   isolation: isolate;
 }

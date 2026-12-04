@@ -204,6 +204,8 @@
   border: 1px solid var(--modal-card-border, var(--modal-control-border));
   border-radius: 42px;
   background: var(--modal-card-background, #0f0f0f);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
   cursor: pointer;
 }
 

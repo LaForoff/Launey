@@ -1,10 +1,11 @@
-import { useEffect, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { X } from '@phosphor-icons/react'
 import type { DraggableAttributes } from '@dnd-kit/core'
 import type { SyntheticListenerMap } from '@dnd-kit/core/dist/hooks/utilities'
 import { FolderPreview } from '../folder/FolderPreview'
 import type { FolderTile as FolderTileType } from '../../types/space'
 import { getTileTitlePresentation } from '../../lib/tileTitle'
+import { useMinimumLoadingTime } from '../../hooks/useMinimumLoadingTime'
 import './FolderTile.css'
 
 interface FolderTileProps {
@@ -23,6 +24,7 @@ interface FolderTileProps {
   isNewlyCreated?: boolean
   showDeleteBubble?: boolean
   onDeleteRequest?: () => void
+  isOpenSource?: boolean
 }
 
 export function FolderTile({
@@ -41,8 +43,15 @@ export function FolderTile({
   isNewlyCreated = false,
   showDeleteBubble = false,
   onDeleteRequest,
+  isOpenSource = false,
 }: FolderTileProps) {
+  // Keep the loading state tied to actual preview readiness; an artificial
+  // 780ms floor made folder frames and backgrounds flash after switching.
+  const isMinimumLoadingTimeElapsed = useMinimumLoadingTime(0)
   const titlePresentation = getTileTitlePresentation(tile.title)
+  const previewLoadKey = tile.items.map((item) => `${item.id}:${item.icon}`).join('|')
+  const [readyPreviewKey, setReadyPreviewKey] = useState<string | null>(null)
+  const isPreviewReady = isMinimumLoadingTimeElapsed && (tile.items.length === 0 || readyPreviewKey === previewLoadKey)
 
   useEffect(() => {
     if (!import.meta.env.DEV) {
@@ -108,6 +117,8 @@ export function FolderTile({
         isNewlyCreated ? 'folder-tile-created' : '',
         isDragging ? 'tile-dragging' : '',
         isJiggleMode && !isDragging ? 'tile-jiggle' : '',
+        isPreviewReady ? 'is-content-ready' : 'is-content-loading',
+        isOpenSource ? 'folder-tile-open-source' : '',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -140,7 +151,7 @@ export function FolderTile({
           </span>
         </span>
       ) : null}
-      <FolderPreview items={tile.items} />
+      <FolderPreview items={tile.items} onReady={() => setReadyPreviewKey(previewLoadKey)} />
       <span className={titlePresentation.className} title={tile.title}>
         {titlePresentation.displayTitle}
       </span>

@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Shell } from './components/layout/Shell'
-import { StartupSplash } from './components/splash/StartupSplash'
 import { UpdateAvailableModal } from './components/widgets/UpdateAvailableModal'
 import { WhatsNewOverlay } from './components/widgets/WhatsNewOverlay'
 import { spaces } from './data/spaces'
@@ -21,6 +20,8 @@ import type { SettingsSection } from './components/widgets/SettingsWindow'
 import './App.css'
 import './styles/global.css'
 
+const SHOW_WHATS_NEW = false
+
 type WhatsNewOpenOptions = {
   initialSlide?: number
   markAsSeen?: boolean
@@ -40,9 +41,6 @@ declare global {
 }
 
 function App() {
-  const [isSplashAnimationDone, setIsSplashAnimationDone] = useState(false)
-  const [isAppRevealStarted, setIsAppRevealStarted] = useState(false)
-  const [isBackgroundReady, setIsBackgroundReady] = useState(false)
   const [availableUpdate, setAvailableUpdate] = useState<UpdateRelease | null>(null)
   const [whatsNewRequest, setWhatsNewRequest] = useState<WhatsNewRequest | null>(null)
   const settingsOpenRequest: {
@@ -50,12 +48,8 @@ function App() {
     section: SettingsSection
   } | null = null
   const hasCheckedStartupUpdateRef = useRef(false)
-  const isSplashVisible = useMemo(
-    () => !(isSplashAnimationDone && isBackgroundReady),
-    [isBackgroundReady, isSplashAnimationDone],
-  )
-  const shouldAutoFocusSearch = isAppRevealStarted && !isSplashVisible
   const openWhatsNew = useCallback(({ initialSlide = 0, markAsSeen = false }: WhatsNewOpenOptions = {}) => {
+    if (!SHOW_WHATS_NEW) return
     void initialSlide
     setWhatsNewRequest((currentRequest) => ({
       key: (currentRequest?.key ?? 0) + 1,
@@ -91,52 +85,7 @@ function App() {
   }, [openWhatsNew])
 
   useEffect(() => {
-    const settings = loadAppSettingsFromLocalStorage()
-    const background = settings?.background
-
-    if (
-      !background ||
-      background.type === 'default' ||
-      background.type === 'video-url' ||
-      background.type === 'local-video' ||
-      !('value' in background) ||
-      !background.value
-    ) {
-      setIsBackgroundReady(true)
-      return
-    }
-
-    let isDone = false
-    const done = () => {
-      if (isDone) {
-        return
-      }
-      isDone = true
-      setIsBackgroundReady(true)
-    }
-
-    const preloadImage = new Image()
-    preloadImage.decoding = 'async'
-    preloadImage.loading = 'eager'
-    preloadImage.onload = () => {
-      if (typeof preloadImage.decode === 'function') {
-        void preloadImage.decode().then(done).catch(done)
-        return
-      }
-      done()
-    }
-    preloadImage.onerror = done
-    preloadImage.src = background.value
-
-    const fallbackTimer = window.setTimeout(done, 1200)
-
-    return () => {
-      window.clearTimeout(fallbackTimer)
-    }
-  }, [])
-
-  useEffect(() => {
-    if (isSplashVisible || hasCheckedStartupUpdateRef.current) {
+    if (hasCheckedStartupUpdateRef.current) {
       return
     }
 
@@ -174,7 +123,7 @@ function App() {
     return () => {
       isCancelled = true
     }
-  }, [isSplashVisible])
+  }, [])
 
   function handleRemindLater() {
     if (!availableUpdate) {
@@ -200,23 +149,17 @@ function App() {
 
   return (
     <>
-      <div className={isAppRevealStarted ? 'app-shell-stage is-revealed' : 'app-shell-stage'} aria-hidden={!isAppRevealStarted}>
+      <div className="app-shell-stage is-revealed">
         <Shell
           spaces={spaces}
           activeSpaceIndex={0}
-          autoFocusSearch={shouldAutoFocusSearch}
+          autoFocusSearch
+          externalModalOpen={Boolean(availableUpdate || whatsNewRequest)}
           settingsOpenRequest={settingsOpenRequest}
           onOpenWhatsNew={() => openWhatsNew({ initialSlide: 0, markAsSeen: false })}
         />
       </div>
-      {isSplashVisible ? (
-        <StartupSplash
-          appReady={isBackgroundReady}
-          onRevealStart={() => setIsAppRevealStarted(true)}
-          onFinish={() => setIsSplashAnimationDone(true)}
-        />
-      ) : null}
-      {!isSplashVisible && availableUpdate ? (
+      {availableUpdate ? (
         <UpdateAvailableModal
           release={availableUpdate}
           onRemindLater={handleRemindLater}
@@ -224,7 +167,7 @@ function App() {
           onClose={() => setAvailableUpdate(null)}
         />
       ) : null}
-      {!isSplashVisible && whatsNewRequest ? (
+      {SHOW_WHATS_NEW && whatsNewRequest ? (
         <WhatsNewOverlay
           key={whatsNewRequest.key}
           onClose={() => {

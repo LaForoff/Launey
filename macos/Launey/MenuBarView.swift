@@ -8,6 +8,7 @@ import AppKit
 
 struct MenuBarView: View {
     @ObservedObject private var serverManager = ServerManager.shared
+    @State private var isBrandedAddressEnabled = BrowserManager.isBrandedAddressEnabled
 
     private var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
@@ -23,6 +24,15 @@ struct MenuBarView: View {
         Button("Открыть Launey") {
             Task {
                 await BrowserManager.openLauneyWhenReady()
+            }
+        }
+
+        Button(isBrandedAddressEnabled ? "Вернуть localhost" : "Настроить адрес launey.local…") {
+            if isBrandedAddressEnabled {
+                BrowserManager.restoreLocalhostAddress()
+                isBrandedAddressEnabled = false
+            } else {
+                isBrandedAddressEnabled = BrowserManager.configureBrandedAddress(interactive: true)
             }
         }
 

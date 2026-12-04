@@ -148,6 +148,14 @@ html[data-theme='light'] .folder-modal-shell .modal-close:active {
   font-size: 15px;
 }
 
+@media (max-width: 480px) {
+  .folder-modal-grid .tile-title {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}
+
 @media (max-width: 760px) {
   .folder-modal-shell {
     width: min(600px, calc(100vw - 40px));
@@ -177,4 +185,133 @@ html[data-theme='light'] .folder-modal-shell .modal-close:active {
   .folder-modal-grid {
     grid-template-columns: repeat(3, 86px);
   }
+}
+
+/* Папка занимает место сетки текущего пространства, не перекрывая страницу. */
+.folder-modal-backdrop {
+  padding: 0;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  pointer-events: auto;
+}
+
+.folder-modal-dimmer {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.18);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  pointer-events: none;
+}
+
+.folder-modal-backdrop::before,
+.folder-modal-backdrop::after {
+  display: none;
+}
+
+.folder-modal-shell {
+  position: fixed;
+  padding: 20px;
+  overflow: visible;
+  border-radius: 22px;
+  pointer-events: auto;
+}
+
+.folder-modal-shell > .folder-modal {
+  --modal-surface-background: rgba(15, 15, 15, 0.78);
+  --modal-surface-border: rgba(255, 255, 255, 0.08);
+  --modal-surface-blur: blur(32px);
+  --modal-shadow: none;
+  border-radius: 20px;
+}
+
+html[data-theme='light'] .folder-modal-shell > .folder-modal {
+  --modal-surface-background: rgba(255, 255, 255, 0.04);
+}
+
+.folder-modal-header {
+  height: 32px;
+  margin-bottom: 20px;
+}
+
+.folder-modal-title-group {
+  padding-top: 0;
+}
+
+.folder-modal-content {
+  height: calc(100% - 52px);
+  padding: 0;
+  contain: none;
+}
+
+.folder-modal-grid {
+  --folder-icon-size: min(86px, max(24px, calc((100vw - 112px) / 5)));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  justify-content: start;
+  justify-items: center;
+  gap: 24px 0;
+}
+
+.folder-modal-grid .tile {
+  width: var(--folder-icon-size);
+  height: calc(var(--folder-icon-size) + 29px);
+}
+
+.folder-modal-grid .tile-icon {
+  width: var(--folder-icon-size);
+  height: var(--folder-icon-size);
+}
+
+.folder-modal-grid .tile-title {
+  top: calc(var(--folder-icon-size) + 8px);
+  width: min(118px, calc((100vw - 72px) / 5));
+  max-width: min(118px, calc((100vw - 72px) / 5));
+}
+
+/* Figma folder surface: one appearance regardless of the app theme. */
+.folder-modal-dimmer {
+  background: rgba(0, 0, 0, 0.16);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.folder-modal-shell { padding: 16px 16px 24px 24px; color: #fff; }
+.folder-modal-shell > .folder-modal,
+html[data-theme='light'] .folder-modal-shell > .folder-modal {
+  --modal-surface-border: rgba(255, 255, 255, 0.02);
+  --modal-surface-blur: none;
+  --modal-shadow: 0 0 50px rgba(0, 0, 0, 0.24);
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 36px;
+}
+.folder-modal-header { height: 32px; margin-bottom: 24px; }
+.folder-modal-header h2 { font-size: 20px; font-weight: 590; letter-spacing: -0.003em; }
+.folder-modal-actions { display: flex; align-items: center; gap: 8px; }
+.folder-modal-header .modal-close { position: static; }
+.folder-modal-actions .space-settings-button,
+.folder-modal-header .modal-close,
+html[data-theme='light'] .folder-modal-shell .modal-close {
+  width: 32px; height: 32px; color: white; border: 1px solid rgba(255,255,255,.06); background: rgba(255,255,255,.08); box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+.folder-modal-content { height: calc(100% - 56px); padding-right: 16px; }
+.folder-modal-grid { --folder-icon-size: min(75px, max(24px, calc((100vw - 112px) / 5))); row-gap: 30px; }
+.folder-modal-grid .tile { width: var(--folder-icon-size); height: calc(var(--folder-icon-size) + 27px); }
+.folder-modal-grid .tile-title { top: calc(var(--folder-icon-size) + 11px); font-size: 14px; }
+
+.folder-modal-material-gradient {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(180deg, rgba(82, 82, 82, 0.2), rgba(20, 20, 20, 0.2));
+  pointer-events: none;
+}
+
+/* Keep the folder material ready before it expands from its tile. */
+.folder-glass-prewarm {
+  position: fixed;
+  z-index: 23;
+  opacity: .001;
+  pointer-events: none;
+  -webkit-backdrop-filter: blur(100px);
+  backdrop-filter: blur(100px);
 }

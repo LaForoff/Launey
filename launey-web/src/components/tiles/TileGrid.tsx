@@ -23,6 +23,7 @@ import './TileGrid.css'
 
 interface TileGridProps {
   tiles: Tile[]
+  isHydrated: boolean
   onAddUrl: () => void
   onUrlContextMenu: (tile: Extract<Tile, { kind: 'url' }>, x: number, y: number) => void
   onFolderContextMenu: (tile: FolderTileType, x: number, y: number) => void
@@ -35,10 +36,12 @@ interface TileGridProps {
   onTileDragStateChange?: (isDragging: boolean) => void
   exitingTileIds?: Set<string>
   highlightedFolderId?: string | null
+  openFolderId?: string | null
 }
 
 export function TileGrid({
   tiles,
+  isHydrated,
   onAddUrl,
   onUrlContextMenu,
   onFolderContextMenu,
@@ -51,6 +54,7 @@ export function TileGrid({
   onTileDragStateChange,
   exitingTileIds,
   highlightedFolderId = null,
+  openFolderId = null,
 }: TileGridProps) {
   const [activeDragId, setActiveDragId] = useState<string | null>(null)
   const [isJiggleMode, setIsJiggleMode] = useState(false)
@@ -163,8 +167,8 @@ export function TileGrid({
       onDragCancel={handleDragCancel}
     >
       <SortableContext items={sortableIds} strategy={rectSortingStrategy}>
-        <div className={tiles.length === 0 ? 'tile-grid-shell is-empty' : 'tile-grid-shell'}>
-          {tiles.length === 0 ? (
+        <div className={tiles.length === 0 && isHydrated ? 'tile-grid-shell is-empty' : 'tile-grid-shell'}>
+          {tiles.length === 0 && isHydrated ? (
             <section className="empty-space-state" aria-label="Пустое пространство">
               <div className="empty-space-state__glow empty-space-state__glow--violet" aria-hidden="true" />
               <div className="empty-space-state__glow empty-space-state__glow--blue" aria-hidden="true" />
@@ -196,6 +200,7 @@ export function TileGrid({
               showDeleteBubble={isEditMode}
               onDeleteRequest={tile.kind === 'folder' ? () => onDeleteFolder(tile) : () => onDeleteUrl(tile)}
               isNewlyCreatedFolder={tile.kind === 'folder' && tile.id === highlightedFolderId}
+              isOpenSource={tile.kind === 'folder' && tile.id === openFolderId}
               onOpenFolder={onOpenFolder}
               onFolderContextMenu={onFolderContextMenu}
               onUrlContextMenu={onUrlContextMenu}
@@ -219,6 +224,7 @@ interface SortableTileItemProps {
   showDeleteBubble: boolean
   onDeleteRequest: () => void
   isNewlyCreatedFolder: boolean
+  isOpenSource: boolean
   onUrlContextMenu: (tile: Extract<Tile, { kind: 'url' }>, x: number, y: number) => void
   onFolderContextMenu: (tile: FolderTileType, x: number, y: number) => void
   onOpenFolder: (tile: FolderTileType, rect: DOMRect) => void
@@ -235,6 +241,7 @@ function SortableTileItem({
   showDeleteBubble,
   onDeleteRequest,
   isNewlyCreatedFolder,
+  isOpenSource,
   onUrlContextMenu,
   onFolderContextMenu,
   onOpenFolder,
@@ -268,6 +275,7 @@ function SortableTileItem({
         showDeleteBubble={showDeleteBubble}
         onDeleteRequest={onDeleteRequest}
         isNewlyCreated={isNewlyCreatedFolder}
+        isOpenSource={isOpenSource}
       />
     )
   }

@@ -4,13 +4,15 @@ import { MODAL_EASE, getModalBackdropAnimation } from './modalMotion'
 
 interface PersistentModalBackdropProps {
   isOpen: boolean
+  showSettingsGlass: boolean
 }
 
-export function PersistentModalBackdrop({ isOpen }: PersistentModalBackdropProps) {
+export function PersistentModalBackdrop({ isOpen, showSettingsGlass }: PersistentModalBackdropProps) {
   const shouldReduceMotion = Boolean(useReducedMotion())
 
   return (
     <ModalPortal>
+      <div className={`settings-glass-prewarm${showSettingsGlass ? ' is-visible' : ''}`} aria-hidden="true" />
       <AnimatePresence>
         {isOpen ? (
           <motion.div

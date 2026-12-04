@@ -13,7 +13,7 @@ const SPACES_RECORD_KEY = 'spaces'
 
 export function useSpacesStorage(defaultSpaces: Space[], defaultActiveSpaceIndex: number) {
   const defaultActiveSpaceId = defaultSpaces[defaultActiveSpaceIndex]?.id ?? defaultSpaces[0]?.id
-  const [spaces, setSpaces] = useState<Space[]>(defaultSpaces)
+  const [spaces, setSpaces] = useState<Space[]>(() => readSpacesFromLocalStorage() ?? defaultSpaces)
   const [isHydrated, setIsHydrated] = useState(false)
   const hasManualSpacesUpdateRef = useRef(false)
   const [activeSpaceId, setActiveSpaceId] = useState<string>(() =>
@@ -119,6 +119,7 @@ export function useSpacesStorage(defaultSpaces: Space[], defaultActiveSpaceIndex
     activeSpaceIndex,
     activeSpaceId: resolvedActiveSpaceId,
     setActiveSpaceId,
+    isHydrated,
   }
 }
 

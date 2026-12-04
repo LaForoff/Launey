@@ -1,16 +1,9 @@
 import { useState, type UIEvent } from 'react'
-import { FlowingGradientBackground } from './FlowingGradientBackground'
+import { LAUNEY_FLOW_COLORS } from './FlowingGradientBackground'
 import type { WhatsNewOutroData } from './whatsNewData'
 import { SubtleTiltCard } from './SubtleTiltCard'
 
-export const OUTRO_FLOW_COLORS = [
-  '#071426',
-  '#0b3154',
-  '#164d66',
-  '#1d6b61',
-  '#8c8a28',
-  '#020508',
-] as const
+export const OUTRO_FLOW_COLORS = LAUNEY_FLOW_COLORS
 
 interface WhatsNewOutroPageProps {
   data: WhatsNewOutroData
@@ -62,7 +55,7 @@ export function WhatsNewOutroPage({
         <div className="whats-new-feature-media-stage">
           <SubtleTiltCard className="whats-new-feature-media whats-new-outro-media">
             <div className="whats-new-outro-gradient">
-              <FlowingGradientBackground colors={OUTRO_FLOW_COLORS} />
+              <div className="whats-new-static-gradient" aria-hidden="true" />
             </div>
 
             <h3 className="whats-new-outro-panel-title" style={{ opacity: titleOpacity }}>

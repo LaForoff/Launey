@@ -2,25 +2,166 @@
   position: relative;
   min-height: 100dvh;
   overflow: hidden;
-  background: #07102a;
+  background: #000;
+}
+
+.icloud-drive-update-notice {
+  position: fixed;
+  z-index: 4999;
+  right: max(20px, env(safe-area-inset-right));
+  /* This notification is portalled to document.body, so these offsets are
+     calculated from the visible app window, not from the scrollable Shell. */
+  bottom: max(20px, env(safe-area-inset-bottom));
+  width: min(320px, calc(100dvw - 40px));
+  max-height: calc(100dvh - 40px);
+  box-sizing: border-box;
+  overflow-y: auto;
+  padding: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 18px;
+  background: rgba(34, 35, 38, 0.84);
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(22px) saturate(1.1);
+  -webkit-backdrop-filter: blur(22px) saturate(1.1);
+  animation: icloud-drive-update-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.icloud-drive-update-notice p {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.42;
+}
+
+.icloud-drive-update-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.icloud-drive-update-actions button {
+  height: 30px;
+  padding: 0 12px;
+  color: rgba(255, 255, 255, 0.86);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  cursor: pointer;
+}
+
+.icloud-drive-update-actions button:last-child {
+  color: #fff;
+  border-color: rgba(10, 132, 255, 0.75);
+  background: #0a84ff;
+}
+
+@keyframes icloud-drive-update-enter {
+  from { opacity: 0; transform: translateY(14px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 .wallpaper {
   position: absolute;
   inset: 0;
+  background: #000;
+}
+
+.wallpaper-default-flow {
   filter: blur(var(--wallpaper-blur, 0px));
   transform: scale(var(--wallpaper-scale, 1));
   transform-origin: center;
-  will-change: filter, transform;
-  background:
-    linear-gradient(118deg, rgba(91, 69, 148, 0.52) 0%, rgba(91, 69, 148, 0) 34%),
-    linear-gradient(154deg, rgba(82, 103, 156, 0.3) 20%, rgba(7, 14, 50, 0) 58%),
-    linear-gradient(180deg, rgba(20, 20, 82, 0.82) 0%, rgba(4, 18, 68, 0.94) 100%);
+  transition: filter 220ms ease, transform 220ms ease;
+}
+
+body:has(.settings-window.is-previewing) .wallpaper-default-flow:not(.has-custom-media) {
+  filter: blur(var(--wallpaper-configured-blur));
+  transition: none;
+}
+
+body:has(.settings-window.is-previewing) .wallpaper-custom-image,
+body:has(.settings-window.is-previewing) .wallpaper-video-background {
+  filter: blur(var(--wallpaper-configured-blur));
+  transition: none;
+}
+
+.wallpaper-default-flow.has-custom-media {
+  filter: none;
+  transform: none;
 }
 
 .wallpaper-custom-image {
   background-position: center;
   background-size: cover;
+}
+
+.wallpaper-media {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.wallpaper-default-flow > .flowing-gradient-background {
+  inset: -22%;
+  z-index: 0;
+  background: #000;
+  opacity: 1;
+}
+
+/* A single, static paint layer replaces the previous six blurred, blended shapes.
+   It preserves the dark cool-to-warm Launey atmosphere without continuous GPU work. */
+.wallpaper-static-gradient {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background:
+    radial-gradient(ellipse 58% 78% at 7% 36%, rgba(72, 77, 84, 0.46) 0%, rgba(42, 46, 53, 0.22) 42%, transparent 74%),
+    radial-gradient(ellipse 43% 62% at 41% 1%, rgba(132, 76, 37, 0.34) 0%, rgba(85, 49, 34, 0.15) 44%, transparent 75%),
+    radial-gradient(ellipse 46% 70% at 57% 38%, rgba(55, 49, 68, 0.3) 0%, rgba(26, 27, 36, 0.12) 46%, transparent 78%),
+    radial-gradient(ellipse 48% 82% at 96% 51%, rgba(10, 47, 98, 0.37) 0%, rgba(5, 25, 58, 0.17) 48%, transparent 77%),
+    linear-gradient(118deg, #17181c 0%, #0d0e14 47%, #02050b 100%);
+}
+
+.wallpaper-default-flow .flowing-gradient-blob {
+  width: 54%;
+  aspect-ratio: 2.15;
+  border-radius: 64% 36% 72% 28% / 42% 58% 42% 58%;
+  filter: blur(62px) saturate(1.06);
+  mix-blend-mode: screen;
+  opacity: 0.4;
+}
+
+.wallpaper-default-flow .flowing-gradient-blob-2,
+.wallpaper-default-flow .flowing-gradient-blob-4 {
+  width: 62%;
+  opacity: 0.3;
+}
+
+.wallpaper-default-flow .flowing-gradient-blob-5,
+.wallpaper-default-flow .flowing-gradient-blob-6 {
+  width: 46%;
+  opacity: 0.24;
+}
+
+.wallpaper-custom-image,
+.wallpaper-video-background {
+  filter: blur(var(--wallpaper-blur, 0px));
+  transform: scale(var(--wallpaper-scale, 1));
+  transform-origin: center;
+  opacity: 0;
+  transition:
+    opacity 1000ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 220ms ease,
+    transform 220ms ease;
+}
+
+.wallpaper-custom-image.is-ready,
+.wallpaper-video-background.is-ready {
+  opacity: 1;
 }
 
 .wallpaper-video {
@@ -30,6 +171,19 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wallpaper-default-flow,
+  .wallpaper-custom-image,
+  .wallpaper-video-background {
+    transition: none;
+  }
+
+  .wallpaper-custom-image,
+  .wallpaper-video-background {
+    opacity: 1;
+  }
 }
 
 .wallpaper::after {
@@ -64,6 +218,24 @@
   overflow: hidden;
 }
 
+/* The wallpaper retains its own blur; only the interface behind a modal is
+   blurred, avoiding nested full-window backdrop filters and wallpaper flashes. */
+.home-screen {
+  filter: none;
+  transition: filter 130ms ease-out;
+}
+
+.home-screen.is-modal-blurred {
+  filter: blur(20px);
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-screen {
+    transition: none;
+  }
+}
+
 .space-dots-zone {
   position: relative;
   justify-self: stretch;
@@ -74,6 +246,7 @@
   margin-top: 18px;
   padding-bottom: calc(32px + var(--pagination-safe-area-bottom));
   pointer-events: none;
+  animation: bottom-controls-startup-reveal 680ms cubic-bezier(0.22, 1, 0.36, 1) 500ms backwards;
 }
 
 .space-dots-controls {
@@ -121,6 +294,38 @@
   margin: 24px auto 30px;
   text-align: left;
   flex: 0 0 auto;
+  animation: space-heading-startup-reveal 620ms cubic-bezier(0.22, 1, 0.36, 1) 300ms backwards;
+}
+
+@keyframes space-heading-startup-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes bottom-controls-startup-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .space-heading,
+  .space-dots-zone {
+    animation: none;
+  }
 }
 
 .space-title-wrap {
@@ -154,7 +359,7 @@
   align-items: center;
   gap: 8px;
   opacity: 1;
-  filter: blur(0);
+  filter: none;
   transform: translate3d(0, 0, 0) scale(1);
 }
 
@@ -178,7 +383,7 @@
 .space-title-editor.is-editing {
   opacity: 1;
   pointer-events: auto;
-  filter: blur(0);
+  filter: none;
   transform: translate3d(0, 0, 0) scale(1);
 }
 
@@ -194,38 +399,30 @@
   z-index: 1;
   overflow: hidden;
   touch-action: pan-y;
-  -webkit-mask-image:
-    linear-gradient(
-      to bottom,
-      transparent 0,
-      #000 var(--tiles-fade-y-top),
-      #000 calc(100% - var(--tiles-fade-y-bottom)),
-      transparent 100%
-    ),
-    linear-gradient(
-      to right,
-      transparent 0,
-      #000 var(--tiles-fade-x),
-      #000 calc(100% - var(--tiles-fade-x)),
-      transparent 100%
-    );
-  -webkit-mask-composite: source-in;
-  mask-image:
-    linear-gradient(
-      to bottom,
-      transparent 0,
-      #000 var(--tiles-fade-y-top),
-      #000 calc(100% - var(--tiles-fade-y-bottom)),
-      transparent 100%
-    ),
-    linear-gradient(
-      to right,
-      transparent 0,
-      #000 var(--tiles-fade-x),
-      #000 calc(100% - var(--tiles-fade-x)),
-      transparent 100%
-    );
-  mask-composite: intersect;
+}
+
+.space-heading,
+.spaces-pager-viewport,
+.space-dots-zone {
+  transition: opacity 320ms ease, filter 320ms ease;
+}
+
+.space-heading.is-folder-open,
+.spaces-pager-viewport.is-folder-open,
+.space-dots-zone.is-folder-open {
+  opacity: 0;
+  filter: blur(10px);
+  pointer-events: none;
+}
+
+.space-dots-zone.is-folder-open .space-dots-controls {
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .space-heading, .spaces-pager-viewport, .space-dots-zone {
+    transition: none;
+  }
 }
 
 .spaces-track {
@@ -817,3 +1014,54 @@
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   }
 }
+
+/* Main screen layout */
+.home-screen {
+  --space-content-width: min(890px, 100%);
+  --tiles-under-heading-overlap: 0px;
+  --pagination-footer-reserve: 0px;
+  --tiles-viewport-height: min(516px, max(180px, calc(100dvh - 360px)));
+  grid-template-rows: auto auto auto var(--tiles-viewport-height);
+  align-content: center;
+  width: min(1120px, 100%);
+  padding: 32px 28px;
+  box-sizing: border-box;
+}
+.space-heading { width: var(--space-content-width); margin: 32px auto 28px; padding: 0 8px; box-sizing: border-box; }
+.space-title-text { font-size: 28px; font-weight: 590; letter-spacing: -0.003em; }
+.spaces-pager-viewport { height: var(--tiles-viewport-height); margin-top: 0; }
+.tiles-scroll { padding-top: 0; padding-bottom: 0; }
+.tiles-scroll.is-empty { padding-top: 0; }
+.home-corner-controls { position: fixed; top: 20px; right: 20px; z-index: 20; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.home-corner-button { display: grid; place-items: center; width: 48px; height: 48px; padding: 0; color: white; border: 1px solid rgba(255,255,255,.12); border-radius: 50%; background: rgba(255,255,255,.12); -webkit-backdrop-filter: blur(50px); backdrop-filter: blur(50px); cursor: pointer; }
+.home-corner-button:focus-visible { outline: 2px solid white; outline-offset: 3px; }
+.home-corner-divider { width: 32px; height: 1px; background: rgba(255,255,255,.16); }
+@media (max-width: 980px) { .home-screen { --space-content-width: min(598px, 100%); } }
+@media (max-width: 760px) {
+  .home-screen { --space-content-width: min(366px, 100%); padding: 68px 22px 28px; }
+  .space-heading { width: var(--space-content-width); margin: 24px auto 26px; }
+  .spaces-pager-viewport { width: 100%; }
+  .tiles-scroll { padding-top: 0; }
+  .home-corner-controls { top: 16px; right: 16px; }
+  .home-corner-button { width: 40px; height: 40px; }
+}
+@media (max-width: 560px) { .home-screen { --space-content-width: min(268px, 100%); } .space-heading { width: var(--space-content-width); } }
+
+.home-screen.is-folder-visible { opacity: 0; pointer-events: none; }
+.home-screen { transition: filter 220ms ease, opacity 200ms ease; }
+
+/* Hidden launchpad tiles need no backdrop processing during folder opening. */
+.home-screen.is-folder-visible .folder-preview-surface {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.space-heading.is-folder-open,
+.spaces-pager-viewport.is-folder-open,
+.space-dots-zone.is-folder-open {
+  filter: none;
+}
+
+.home-corner-controls { transition: opacity 200ms ease, filter 220ms ease; }
+.home-corner-controls.is-modal-blurred { filter: blur(20px); transition: none; }
+.home-corner-controls.is-folder-visible { opacity: 0; pointer-events: none; }
+

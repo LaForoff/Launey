@@ -47,8 +47,7 @@ export function DeleteFolderModal({
               </button>
             </div>
             <p className="delete-url-text">
-              Вы действительно хотите удалить папку «{title}»? Весь контент внутри будет
-              безвозвратно удалён!
+              Удалить папку «{title}»? Ярлыки сохранятся и вернутся в исходные пространства. Если исходное пространство неизвестно, они останутся здесь.
             </p>
             <div className="modal-actions">
               <button

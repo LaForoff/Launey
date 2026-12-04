@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 
-export function useClock() {
+export function useClock(timeZone = 'system', language: 'ru' | 'en' = 'ru') {
   const [now, setNow] = useState(() => new Date())
 
   useEffect(() => {
@@ -11,16 +11,18 @@ export function useClock() {
 
   return useMemo(
     () => ({
-      date: new Intl.DateTimeFormat('ru-RU', {
+      date: new Intl.DateTimeFormat(language === 'en' ? 'en-GB' : 'ru-RU', {
+        timeZone: timeZone === 'system' ? undefined : timeZone,
         weekday: 'long',
         day: 'numeric',
         month: 'long',
       }).format(now),
-      time: new Intl.DateTimeFormat('ru-RU', {
+      time: new Intl.DateTimeFormat(language === 'en' ? 'en-GB' : 'ru-RU', {
+        timeZone: timeZone === 'system' ? undefined : timeZone,
         hour: '2-digit',
         minute: '2-digit',
       }).format(now),
     }),
-    [now],
+    [now, timeZone, language],
   )
 }

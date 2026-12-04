@@ -19,22 +19,14 @@ export function getModalBackdropAnimation(shouldReduceMotion: boolean) {
 }
 
 export function getFolderBackdropAnimation(shouldReduceMotion: boolean) {
-  if (shouldReduceMotion) {
-    return {
-      initial: { opacity: 1 },
-      animate: { opacity: 1 },
-      exit: { opacity: 0, transition: { duration: 0.11 } },
-    }
-  }
-
   return {
-    initial: { opacity: 1 },
+    initial: { opacity: 0 },
     animate: { opacity: 1 },
     exit: {
       opacity: 0,
       transition: {
-        duration: 0.34,
-        ease: MODAL_EXIT_EASE,
+        duration: shouldReduceMotion ? 0.11 : 0.46,
+        ease: MODAL_EASE,
       },
     },
   }

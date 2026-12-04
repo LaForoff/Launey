@@ -2,6 +2,9 @@
   padding: 0;
 }
 
+.folder-tile-open-source .folder-preview,
+.folder-tile-open-source .tile-title { visibility: hidden; }
+
 .folder-tile-created .folder-preview,
 .folder-tile-created .tile-title {
   animation: folder-tile-create-reveal 540ms cubic-bezier(0.22, 1, 0.36, 1);

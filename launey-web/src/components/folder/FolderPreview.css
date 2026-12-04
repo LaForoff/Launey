@@ -21,22 +21,9 @@
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.04),
     0 6px 16px rgba(6, 8, 14, 0.1);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+  -webkit-backdrop-filter: blur(18px) saturate(0.86);
+  backdrop-filter: blur(18px) saturate(0.86);
   pointer-events: none;
-}
-
-.folder-preview-surface::before {
-  position: absolute;
-  inset: -28px;
-  z-index: -1;
-  background-image: var(--folder-preview-wallpaper, none);
-  background-position: center;
-  background-size: 100vw 100vh;
-  background-attachment: fixed;
-  filter: blur(18px) saturate(0.86);
-  transform: scale(1.16);
-  content: '';
 }
 
 .folder-preview-surface::after {
@@ -100,4 +87,10 @@
     grid-template-rows: repeat(3, 15px);
     gap: 4px;
   }
+}
+
+@media (min-width: 761px) {
+  .folder-preview { width: 75px; height: 75px; }
+  .folder-preview-four { grid-template-columns: repeat(2, 24px); grid-template-rows: repeat(2, 24px); gap: 8px; }
+  .folder-preview-nine { grid-template-columns: repeat(3, 16px); grid-template-rows: repeat(3, 16px); gap: 4px; }
 }

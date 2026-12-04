@@ -6,14 +6,36 @@
 import Foundation
 import Darwin
 import Network
+import AppKit
 
 final class ProductionWebServer {
+    private final class StartupResultBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var result: Result<Void, Error>?
+
+        func storeIfEmpty(_ result: Result<Void, Error>) {
+            lock.lock()
+            defer { lock.unlock() }
+
+            guard self.result == nil else {
+                return
+            }
+
+            self.result = result
+        }
+
+        func load() -> Result<Void, Error>? {
+            lock.lock()
+            defer { lock.unlock() }
+            return result
+        }
+    }
+
     private static let appStoreCountries = ["us", "ru", "gb", "tr", "de", "fr", "pl", "kz"]
     private static let minimumAppStoreRelevanceScore = 40
+    private static let externalRequestTimeout: TimeInterval = 12
+    private static let appStoreRequestTimeout: TimeInterval = 6
     private static let appStoreUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
-    private static let siteIconsCacheTTL: TimeInterval = 30 * 60
-    private static let maximumSiteHTMLBytes = 2 * 1024 * 1024
-    private static let maximumSiteManifestBytes = 512 * 1024
 
     private static let allowedIconExtensions: Set<String> = [
         "png",
@@ -40,8 +62,11 @@ final class ProductionWebServer {
         let searchEngine: String
         let backgroundBlur: Int
         let backgroundDim: Int
+        let dynamicBackground: Bool
         let checkUpdatesOnOpen: Bool
         let weatherLocation: String
+        let timeZone: String
+        let language: String
         let background: Background
         let syncMeta: SyncMeta
 
@@ -54,6 +79,8 @@ final class ProductionWebServer {
         struct SyncMeta: Codable {
             let lastExportAt: String?
             let lastImportAt: String?
+            let iCloudEnabled: Bool
+            let lastICloudSyncAt: String?
         }
 
         static let `default` = AppSettings(
@@ -61,10 +88,13 @@ final class ProductionWebServer {
             searchEngine: "google",
             backgroundBlur: 0,
             backgroundDim: 0,
+            dynamicBackground: true,
             checkUpdatesOnOpen: true,
-            weatherLocation: "",
+            weatherLocation: "Москва, Россия",
+            timeZone: "system",
+            language: "ru",
             background: Background(type: "default", value: nil, fileName: nil),
-            syncMeta: SyncMeta(lastExportAt: nil, lastImportAt: nil)
+            syncMeta: SyncMeta(lastExportAt: nil, lastImportAt: nil, iCloudEnabled: false, lastICloudSyncAt: nil)
         )
     }
 
@@ -95,6 +125,7 @@ final class ProductionWebServer {
         let iconURL: String
         let country: String
         let matchedName: String
+        let bundleId: String
         let score: Int
 
         var json: [String: Any] {
@@ -104,44 +135,16 @@ final class ProductionWebServer {
                 "iconUrl": iconURL,
                 "country": country,
                 "matchedName": matchedName,
+                "bundleId": bundleId,
                 "score": score,
             ]
         }
     }
 
-    private struct SiteIconCandidate {
-        let id: String
-        let type: String
-        let url: String
-        let previewURL: String
-        let source: String
+    private struct NetworkIconCandidate {
+        let iconURL: String
         let score: Int
-
-        var json: [String: Any] {
-            [
-                "id": id,
-                "type": type,
-                "url": url,
-                "previewUrl": previewURL,
-                "source": source,
-                "score": score,
-            ]
-        }
-    }
-
-    private struct SiteIconsCacheEntry {
-        let expiresAt: Date
-        let payload: [String: Any]
-    }
-
-    private struct SiteManifestPayload: Decodable {
-        let icons: [SiteManifestIcon]?
-    }
-
-    private struct SiteManifestIcon: Decodable {
-        let src: String?
-        let sizes: String?
-        let type: String?
+        let title: String
     }
 
     private final class DownloadResultBox: @unchecked Sendable {
@@ -185,37 +188,7 @@ final class ProductionWebServer {
         case invalidResponse
     }
 
-    private enum SiteIconsError: Error {
-        case invalidURL
-        case unsafeURL
-        case networkFailed
-        case responseTooLarge
-    }
-
-    private final class SecureRedirectDelegate: NSObject, URLSessionTaskDelegate {
-        private let validator: (URL) -> Bool
-
-        init(validator: @escaping (URL) -> Bool) {
-            self.validator = validator
-        }
-
-        func urlSession(
-            _ session: URLSession,
-            task: URLSessionTask,
-            willPerformHTTPRedirection response: HTTPURLResponse,
-            newRequest request: URLRequest,
-            completionHandler: @escaping (URLRequest?) -> Void
-        ) {
-            guard let url = request.url, validator(url) else {
-                completionHandler(nil)
-                return
-            }
-
-            completionHandler(request)
-        }
-    }
-
-    private struct RestoredIcon {
+    private struct RestoredAsset {
         let fileURL: URL
         let data: Data
     }
@@ -223,7 +196,18 @@ final class ProductionWebServer {
     private let port: UInt16
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "designby4roff.launey.production-server")
-    private var siteIconsCache: [String: SiteIconsCacheEntry] = [:]
+    private lazy var anyLogoService: AnyLogoService? = {
+        guard let directory = try? resolveLauneyApplicationSupportDirectory() else { return nil }
+        return AnyLogoService(directory: directory)
+    }()
+    // Serving a local file must never wait behind a slow third-party icon host.
+    // The listener queue stays serial for NWConnection bookkeeping; response work
+    // itself can safely run concurrently.
+    private let responseQueue = DispatchQueue(
+        label: "designby4roff.launey.production-server.responses",
+        attributes: .concurrent
+    )
+    private let backupLock = NSLock()
 
     init(port: UInt16) {
         self.port = port
@@ -232,6 +216,9 @@ final class ProductionWebServer {
     func start() throws {
         let webRoot = try resolveWebRoot()
         let listener = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: port)!)
+        let startupResult = StartupResultBox()
+        let startupSemaphore = DispatchSemaphore(value: 0)
+
         listener.newConnectionHandler = { [weak self] connection in
             self?.handleConnection(connection, webRoot: webRoot)
         }
@@ -240,14 +227,45 @@ final class ProductionWebServer {
             case .ready:
                 print("[ProductionServer] Listening on http://localhost:\(self.port)")
                 print("[ProductionServer] Serving frontend from \(webRoot.path)")
+                startupResult.storeIfEmpty(.success(()))
+                startupSemaphore.signal()
             case .failed(let error):
                 print("[ProductionServer] Listener failed: \(error)")
+                startupResult.storeIfEmpty(.failure(error))
+                startupSemaphore.signal()
             default:
                 break
             }
         }
-        listener.start(queue: queue)
         self.listener = listener
+        listener.start(queue: queue)
+
+        guard startupSemaphore.wait(timeout: .now() + 3) == .success else {
+            listener.cancel()
+            self.listener = nil
+            throw NSError(
+                domain: "Launey.ProductionWebServer",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Timed out while waiting for the local server listener."]
+            )
+        }
+
+        switch startupResult.load() {
+        case .success:
+            return
+        case .failure(let error):
+            listener.cancel()
+            self.listener = nil
+            throw error
+        case nil:
+            listener.cancel()
+            self.listener = nil
+            throw NSError(
+                domain: "Launey.ProductionWebServer",
+                code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "The local server listener finished without a startup result."]
+            )
+        }
     }
 
     private func handleConnection(_ connection: NWConnection, webRoot: URL) {
@@ -258,10 +276,58 @@ final class ProductionWebServer {
                 return
             }
 
-            let response = self.buildResponse(for: requestData, webRoot: webRoot)
-            connection.send(content: response, completion: .contentProcessed { _ in
-                connection.cancel()
-            })
+            if let request = self.parseRequest(from: requestData),
+               self.sanitizePath(request.path) == "/api/color-sampler" {
+                let allowedOrigins = ["http://localhost:4242", "http://127.0.0.1:4242", "http://launey.local:4242"]
+                guard request.method == "POST", request.headers["x-launey-color-sampler"] == "1",
+                      let origin = request.headers["origin"], allowedOrigins.contains(origin) else {
+                    let response = self.makeJSONResponse(status: 403, reason: "Forbidden", body: ["error": "Forbidden"])
+                    connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+                    return
+                }
+                DispatchQueue.main.async {
+                    let sampler = NSColorSampler()
+                    sampler.show { color in
+                        let body: [String: String]
+                        if let rgb = color?.usingColorSpace(.sRGB) {
+                            body = ["color": String(format: "#%02X%02X%02X", Int((rgb.redComponent * 255).rounded()), Int((rgb.greenComponent * 255).rounded()), Int((rgb.blueComponent * 255).rounded()))]
+                        } else {
+                            body = ["cancelled": "true"]
+                        }
+                        let response = self.makeJSONResponse(status: 200, reason: "OK", body: body)
+                        connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+                        _ = sampler
+                    }
+                }
+                return
+            }
+
+            if let request = self.parseRequest(from: requestData),
+               let path = self.sanitizePath(request.path),
+               ["/api/brand-search", "/api/brand-kit", "/api/brand-image"].contains(path) {
+                let service = self.anyLogoService
+                self.responseQueue.async {
+                    let result: AnyLogoService.Result
+                    if request.method != "GET" {
+                        result = .init(status: 405, body: ["ok": false, "error": "Method Not Allowed"])
+                    } else if let service {
+                        let value = self.queryParameter(path == "/api/brand-search" ? "query" : "domain", from: request.path) ?? ""
+                        result = service.request(path: path, value: value, variant: self.queryParameter("variant", from: request.path), provider: self.queryParameter("provider", from: request.path))
+                    } else {
+                        result = .init(status: 502, body: ["ok": false, "error": "Cache unavailable"])
+                    }
+                    let reason = [200: "OK", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed", 429: "Too Many Requests", 502: "Bad Gateway"][result.status] ?? "Error"
+                    let response = self.makeJSONObjectResponse(status: result.status, reason: reason, object: result.body)
+                    connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+                }
+                return
+            }
+            self.responseQueue.async {
+                let response = self.buildResponse(for: requestData, webRoot: webRoot)
+                connection.send(content: response, completion: .contentProcessed { _ in
+                    connection.cancel()
+                })
+            }
         }
     }
 
@@ -314,11 +380,7 @@ final class ProductionWebServer {
 
             if requestedPath == "/api/site-icons" {
                 guard request.method == "GET" else {
-                    return makeJSONResponse(
-                        status: 405,
-                        reason: "Method Not Allowed",
-                        body: ["error": "Method Not Allowed"]
-                    )
+                    return makeJSONResponse(status: 405, reason: "Method Not Allowed", body: ["error": "Method Not Allowed"])
                 }
 
                 return makeSiteIconsResponse(requestPath: request.path)
@@ -358,6 +420,87 @@ final class ProductionWebServer {
                 }
 
                 return makeExportResponse(body: request.body)
+            }
+
+            if requestedPath == "/api/automatic-backup" {
+                guard request.method == "POST", request.headers["x-launey-backup"] == "1",
+                      let origin = request.headers["origin"], ["http://localhost:4242", "http://127.0.0.1:4242", "http://launey.local:4242"].contains(origin) else {
+                    return makeJSONResponse(status: 403, reason: "Forbidden", body: ["error": "Forbidden"])
+                }
+                return makeAutomaticBackupResponse(body: request.body)
+            }
+
+            if requestedPath == "/api/automatic-backup/open" {
+                guard request.method == "POST", request.headers["x-launey-backup"] == "1",
+                      let origin = request.headers["origin"], ["http://localhost:4242", "http://127.0.0.1:4242", "http://launey.local:4242"].contains(origin) else {
+                    return makeJSONResponse(status: 403, reason: "Forbidden", body: ["error": "Forbidden"])
+                }
+                do {
+                    let folder = try automaticBackupDirectory()
+                    DispatchQueue.main.async { NSWorkspace.shared.open(folder) }
+                    return makeJSONResponse(status: 200, reason: "OK", body: ["status": "opened"])
+                } catch {
+                    return makeJSONResponse(status: 500, reason: "Internal Server Error", body: ["error": "Cannot open backup folder"])
+                }
+            }
+
+            if requestedPath == "/api/automatic-backup/unpack" {
+                guard request.method == "POST", request.headers["x-launey-backup"] == "1",
+                      let origin = request.headers["origin"], ["http://localhost:4242", "http://127.0.0.1:4242", "http://launey.local:4242"].contains(origin) else {
+                    return makeJSONResponse(status: 403, reason: "Forbidden", body: ["error": "Forbidden"])
+                }
+                return makeUnpackBackupResponse(body: request.body)
+            }
+
+            if requestedPath == "/api/automatic-backup/list" || requestedPath == "/api/automatic-backup/read" {
+                guard request.method == "POST", request.headers["x-launey-backup"] == "1",
+                      let origin = request.headers["origin"], ["http://localhost:4242", "http://127.0.0.1:4242", "http://launey.local:4242"].contains(origin) else {
+                    return makeJSONResponse(status: 403, reason: "Forbidden", body: ["error": "Forbidden"])
+                }
+                return requestedPath.hasSuffix("/list") ? makeBackupListResponse() : makeReadBackupResponse(body: request.body)
+            }
+
+            if requestedPath == "/api/icloud-drive/status" {
+                guard request.method == "GET" else {
+                    return makeJSONResponse(
+                        status: 405,
+                        reason: "Method Not Allowed",
+                        body: ["error": "Method Not Allowed"]
+                    )
+                }
+
+                return makeICloudStatusResponse()
+            }
+
+            if requestedPath == "/api/icloud-drive/select" {
+                guard request.method == "POST" else {
+                    return makeJSONResponse(status: 405, reason: "Method Not Allowed", body: ["error": "Method Not Allowed"])
+                }
+                return makeICloudDriveSelectResponse()
+            }
+
+            if requestedPath == "/api/icloud-drive/push" {
+                guard request.method == "POST" else {
+                    return makeJSONResponse(
+                        status: 405,
+                        reason: "Method Not Allowed",
+                        body: ["error": "Method Not Allowed"]
+                    )
+                }
+
+                return makeICloudPushResponse(body: request.body)
+            }
+
+            if requestedPath == "/api/icloud-drive/pull" {
+                guard request.method == "GET" else {
+                    return makeJSONResponse(
+                        status: 405,
+                        reason: "Method Not Allowed",
+                        body: ["error": "Method Not Allowed"]
+                    )
+                }
+
+                return makeICloudPullResponse()
             }
 
             if requestedPath == "/api/cache-icon" {
@@ -549,12 +692,12 @@ final class ProductionWebServer {
         do {
             let imported = try parseImport(from: body)
 
-            for icon in imported.icons {
+            for asset in imported.assets {
                 try FileManager.default.createDirectory(
-                    at: icon.fileURL.deletingLastPathComponent(),
+                    at: asset.fileURL.deletingLastPathComponent(),
                     withIntermediateDirectories: true
                 )
-                try icon.data.write(to: icon.fileURL, options: .atomic)
+                try asset.data.write(to: asset.fileURL, options: .atomic)
             }
 
             let settingsURL = try resolveSettingsFileURL()
@@ -569,7 +712,8 @@ final class ProductionWebServer {
                     "spaces": imported.spaces,
                     "activeSpaceId": imported.activeSpaceId,
                     "settings": settingsJSON,
-                    "restoredIcons": imported.icons.count,
+                    "restoredIcons": imported.iconCount,
+                    "restoredBackgrounds": imported.backgroundCount,
                     "warnings": imported.warnings,
                 ]
             )
@@ -592,6 +736,167 @@ final class ProductionWebServer {
                 reason: "Internal Server Error",
                 body: ["error": "Failed to import data"]
             )
+        }
+    }
+
+    private func backupFileNameIsValid(_ name: String) -> Bool {
+        name.range(of: "^launey-backup-[0-9]{4}-[0-9]{2}-[0-9]{2}\\.zip$", options: .regularExpression) != nil
+    }
+
+    private func makeBackupListResponse() -> Data {
+        do {
+            let folder = try automaticBackupDirectory()
+            let urls = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .creationDateKey, .contentModificationDateKey])
+            let entries: [[String: String]] = urls.compactMap { url in
+                guard backupFileNameIsValid(url.lastPathComponent),
+                      let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .creationDateKey, .contentModificationDateKey]),
+                      values.isRegularFile == true, values.isSymbolicLink != true,
+                      let date = values.creationDate ?? values.contentModificationDate else { return nil }
+                return ["name": url.lastPathComponent, "createdAt": ISO8601DateFormatter.launeyExport.string(from: date)]
+            }.sorted { ($0["name"] ?? "") > ($1["name"] ?? "") }
+            return makeJSONObjectResponse(status: 200, reason: "OK", object: ["folderPath": folder.path, "backups": entries])
+        } catch {
+            return makeJSONResponse(status: 500, reason: "Internal Server Error", body: ["error": "Cannot list backups"])
+        }
+    }
+
+    private func makeReadBackupResponse(body: Data) -> Data {
+        do {
+            guard let request = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let name = request["name"] as? String, backupFileNameIsValid(name) else { throw ImportError.invalidPayload }
+            let file = try automaticBackupDirectory().appendingPathComponent(name)
+            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? 0) <= 1024 * 1024 * 1024 else { throw ImportError.invalidPayload }
+            return makeUnpackBackupResponse(body: try Data(contentsOf: file))
+        } catch {
+            return makeJSONResponse(status: 400, reason: "Bad Request", body: ["error": "Cannot read backup"])
+        }
+    }
+
+    private func makeUnpackBackupResponse(body: Data) -> Data {
+        let maximumSize = 1024 * 1024 * 1024
+        guard !body.isEmpty, body.count <= maximumSize else {
+            return makeJSONResponse(status: 400, reason: "Bad Request", body: ["error": "Invalid archive size"])
+        }
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("launey-import-\(UUID().uuidString).zip")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        do {
+            try body.write(to: temporary, options: .atomic)
+            let list = Process()
+            let listing = Pipe()
+            list.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+            list.arguments = ["-Z", "-1", temporary.path]
+            list.standardOutput = listing
+            list.standardError = FileHandle.nullDevice
+            try list.run()
+            var names = Data()
+            while let chunk = try listing.fileHandleForReading.read(upToCount: 4096), !chunk.isEmpty {
+                if names.count + chunk.count > 4096 {
+                    list.terminate()
+                    list.waitUntilExit()
+                    throw ImportError.invalidPayload
+                }
+                names.append(chunk)
+            }
+            list.waitUntilExit()
+            guard list.terminationStatus == 0, names.count < 4096,
+                  let text = String(data: names, encoding: .utf8) else { throw ImportError.invalidPayload }
+            let entries = text.split(separator: "\n", omittingEmptySubsequences: true)
+            guard entries.count == 1,
+                  String(entries[0]).range(of: "^launey-backup-[0-9]{4}-[0-9]{2}-[0-9]{2}\\.launeyexport$", options: .regularExpression) != nil else { throw ImportError.invalidPayload }
+
+            let unzip = Process()
+            let output = Pipe()
+            unzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+            unzip.arguments = ["-p", temporary.path, String(entries[0])]
+            unzip.standardOutput = output
+            unzip.standardError = FileHandle.nullDevice
+            try unzip.run()
+            var payload = Data()
+            while let chunk = try output.fileHandleForReading.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+                if payload.count > maximumSize - chunk.count {
+                    unzip.terminate()
+                    unzip.waitUntilExit()
+                    throw ImportError.invalidPayload
+                }
+                payload.append(chunk)
+            }
+            unzip.waitUntilExit()
+            guard unzip.terminationStatus == 0,
+                  let file = try JSONSerialization.jsonObject(with: payload) as? [String: Any] else { throw ImportError.invalidPayload }
+            let wrapped = try JSONSerialization.data(withJSONObject: ["file": file])
+            _ = try parseImport(from: wrapped)
+            return makeResponse(status: 200, reason: "OK", headers: ["Content-Type": "application/json; charset=utf-8", "Content-Length": "\(payload.count)", "Cache-Control": "no-store"], body: payload)
+        } catch {
+            return makeJSONResponse(status: 400, reason: "Bad Request", body: ["error": "Invalid backup archive"])
+        }
+    }
+
+    private func automaticBackupDirectory() throws -> URL {
+        let folder = try resolveLauneyApplicationSupportDirectory().appendingPathComponent("Backups", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    private func makeAutomaticBackupResponse(body: Data) -> Data {
+        backupLock.lock()
+        defer { backupLock.unlock() }
+        do {
+            let folder = try automaticBackupDirectory()
+            let formatter = DateFormatter()
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = .current
+            formatter.dateFormat = "yyyy-MM-dd"
+            let day = formatter.string(from: Date())
+            let destination = folder.appendingPathComponent("launey-backup-\(day).zip")
+            if FileManager.default.fileExists(atPath: destination.path) {
+                return makeJSONResponse(status: 200, reason: "OK", body: ["status": "already-exists"])
+            }
+
+            let export = try buildExport(from: body)
+            guard let spaces = export["spaces"] as? [[String: Any]],
+                  spaces.contains(where: { !($0["items"] as? [Any] ?? []).isEmpty }) else {
+                return makeJSONResponse(status: 200, reason: "OK", body: ["status": "empty-skipped"])
+            }
+            let warnings = export["warnings"] as? [String] ?? []
+            guard warnings.isEmpty else {
+                print("[Backup] Skipped incomplete export: \(warnings)")
+                return makeJSONResponse(status: 422, reason: "Unprocessable Entity", body: ["error": "Backup contains missing assets"])
+            }
+
+            let temporary = folder.appendingPathComponent(".pending-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: temporary) }
+            let exportFile = temporary.appendingPathComponent("launey-backup-\(day).launeyexport")
+            let archive = temporary.appendingPathComponent("backup.zip")
+            try JSONSerialization.data(withJSONObject: export).write(to: exportFile, options: .atomic)
+
+            let zip = Process()
+            zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+            zip.arguments = ["-q", "-j", archive.path, exportFile.path]
+            try zip.run()
+            zip.waitUntilExit()
+            guard zip.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+            let verify = Process()
+            verify.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+            verify.arguments = ["-tqq", archive.path]
+            try verify.run()
+            verify.waitUntilExit()
+            guard verify.terminationStatus == 0 else { throw CocoaError(.fileReadCorruptFile) }
+            try FileManager.default.moveItem(at: archive, to: destination)
+
+            let backups = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.range(of: "^launey-backup-[0-9]{4}-[0-9]{2}-[0-9]{2}\\.zip$", options: .regularExpression) != nil }
+                .sorted { $0.lastPathComponent > $1.lastPathComponent }
+            for old in backups.dropFirst(3) {
+                do { try FileManager.default.removeItem(at: old) }
+                catch { print("[Backup] Could not remove old backup: \(error)") }
+            }
+            return makeJSONResponse(status: 200, reason: "OK", body: ["status": "created"])
+        } catch {
+            print("[Backup] Failed: \(error)")
+            return makeJSONResponse(status: 500, reason: "Internal Server Error", body: ["error": "Backup failed"])
         }
     }
 
@@ -633,6 +938,67 @@ final class ProductionWebServer {
                 status: 500,
                 reason: "Internal Server Error",
                 body: ["error": "Failed to export data"]
+            )
+        }
+    }
+
+    private func makeICloudStatusResponse() -> Data {
+        makeEncodableJSONResponse(status: 200, reason: "OK", payload: ICloudDriveSyncManager.shared.status())
+    }
+
+    private func makeICloudDriveSelectResponse() -> Data {
+        let status: ICloudDriveSyncManager.Status
+        if Thread.isMainThread {
+            status = ICloudDriveSyncManager.shared.selectFolder()
+        } else {
+            status = DispatchQueue.main.sync { ICloudDriveSyncManager.shared.selectFolder() }
+        }
+        return makeEncodableJSONResponse(status: 200, reason: "OK", payload: status)
+    }
+
+    private func makeICloudPushResponse(body: Data) -> Data {
+        do {
+            let export = try buildExport(from: body)
+            let warnings = export["warnings"] as? [String] ?? []
+            if warnings.contains(where: { $0.hasPrefix("Файл фона не найден:") || $0.hasPrefix("Не удалось прочитать фон:") }) {
+                return makeJSONResponse(status: 422, reason: "Unprocessable Entity", body: ["error": "Не удалось сохранить обои в iCloud"])
+            }
+            let payload = try JSONSerialization.data(withJSONObject: export)
+            let status = try ICloudDriveSyncManager.shared.push(payload: payload)
+            return makeEncodableJSONResponse(status: 200, reason: "OK", payload: status)
+        } catch ExportError.invalidJSON, ExportError.invalidPayload {
+            return makeJSONResponse(status: 400, reason: "Bad Request", body: ["error": "Invalid sync payload"])
+        } catch {
+            print("[ProductionServer] Failed to push iCloud state: \(error)")
+            return makeJSONResponse(
+                status: 503,
+                reason: "Service Unavailable",
+                body: ["error": error.localizedDescription]
+            )
+        }
+    }
+
+    private func makeICloudPullResponse() -> Data {
+        do {
+            let payload = try ICloudDriveSyncManager.shared.pull()
+            let file = try JSONSerialization.jsonObject(with: payload)
+            let version = ICloudDriveSyncManager.shared.status().updatedAt
+            return makeJSONObjectResponse(
+                status: 200,
+                reason: "OK",
+                // The file modification date is the authoritative revision for
+                // iCloud Drive. `exportedAt` is data inside the workspace and
+                // must not be used to decide whether a remote change exists.
+                object: ["file": file, "updatedAt": version as Any]
+            )
+        } catch ICloudDriveSyncManager.SyncError.missingWorkspace {
+            return makeJSONResponse(status: 404, reason: "Not Found", body: ["error": "No iCloud workspace"])
+        } catch {
+            print("[ProductionServer] Failed to pull iCloud state: \(error)")
+            return makeJSONResponse(
+                status: 503,
+                reason: "Service Unavailable",
+                body: ["error": error.localizedDescription]
             )
         }
     }
@@ -849,34 +1215,192 @@ final class ProductionWebServer {
     }
 
     private func makeSiteIconsResponse(requestPath: String) -> Data {
-        let rawURL = queryParameter("url", from: requestPath)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawURL = queryParameter("url", from: requestPath)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let title = queryParameter("title", from: requestPath)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let pageURL = try? resolveOfficialSiteURL(rawURL: rawURL, title: title)
+        var candidates = findIconifyBrandIcons(title: title, rawURL: rawURL)
 
-        guard !rawURL.isEmpty else {
-            return makeJSONObjectResponse(
-                status: 200,
-                reason: "OK",
-                object: ["ok": false, "error": "Иконки не найдены"]
-            )
+        if let pageURL {
+            candidates.append(contentsOf: findDeclaredSiteIcons(pageURL: pageURL).map {
+                NetworkIconCandidate(iconURL: $0.iconURL, score: $0.score + 1_200, title: $0.title)
+            })
         }
+        var seenURLs = Set<String>()
+        let results = candidates
+            .sorted { $0.score > $1.score }
+            .filter { seenURLs.insert($0.iconURL).inserted }
+            .prefix(5)
+            .map { ["iconUrl": $0.iconURL, "score": $0.score, "title": $0.title] }
+        return makeJSONObjectResponse(status: 200, reason: "OK", object: ["ok": !results.isEmpty, "results": Array(results)])
+    }
 
+    private func findDeclaredSiteIcons(pageURL: URL) -> [NetworkIconCandidate] {
         do {
-            let payload = try findSiteIcons(rawURL: rawURL)
-            return makeJSONObjectResponse(status: 200, reason: "OK", object: payload)
-        } catch SiteIconsError.invalidURL, SiteIconsError.unsafeURL {
-            return makeJSONResponse(
-                status: 400,
-                reason: "Bad Request",
-                body: ["error": "Invalid site URL"]
-            )
+            let (data, response) = try fetchURL(pageURL, userAgent: Self.appStoreUserAgent, maxBytes: 1_000_000)
+            let html = String(decoding: data, as: UTF8.self)
+            let siteTitle = pageIconTitle(html: html, fallbackURL: response.url)
+            var candidates: [NetworkIconCandidate] = []
+            var seenURLs = Set<String>()
+            let tags = captureMatches(pattern: #"<link\b[^>]*>"#, in: html, captureGroup: 0)
+            for tag in tags {
+                guard let rel = firstCapture(pattern: #"\brel\s*=\s*[\"']([^\"']+)[\"']"#, in: tag)?.lowercased(),
+                      let href = firstCapture(pattern: #"\bhref\s*=\s*[\"']([^\"']+)[\"']"#, in: tag),
+                      rel.contains("apple-touch-icon") || rel.contains("manifest") || rel.split(separator: " ").contains("icon") || rel.contains("shortcut icon"),
+                      let iconURL = URL(string: href, relativeTo: response.url)?.absoluteURL.absoluteString else { continue }
+                if rel.contains("manifest") || iconURL.lowercased().contains(".webmanifest") {
+                    if let manifestURL = URL(string: iconURL) {
+                        candidates.append(contentsOf: findManifestSiteIcons(manifestURL: manifestURL))
+                    }
+                    continue
+                }
+                let sizes = captureMatches(pattern: #"(\d+)x\d+"#, in: tag).compactMap(Int.init)
+                let sizeScore = min(sizes.max() ?? 0, 512) / 4
+                let score = (rel.contains("apple-touch-icon") ? 500 : iconURL.lowercased().contains(".svg") ? 410 : 260) + sizeScore
+                if seenURLs.insert(iconURL).inserted {
+                    candidates.append(NetworkIconCandidate(iconURL: iconURL, score: score, title: siteTitle))
+                }
+            }
+            return Array(candidates.sorted { $0.score > $1.score }.prefix(2))
         } catch {
-            print("[ProductionServer] Failed to resolve site icons: \(error)")
-            return makeJSONResponse(
-                status: 500,
-                reason: "Internal Server Error",
-                body: ["error": error.localizedDescription]
+            return []
+        }
+    }
+
+    private func findManifestSiteIcons(manifestURL: URL) -> [NetworkIconCandidate] {
+        guard let (data, response) = try? fetchURL(manifestURL, userAgent: Self.appStoreUserAgent, maxBytes: 300_000),
+              let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let icons = payload["icons"] as? [[String: Any]] else {
+            return []
+        }
+
+        return icons.compactMap { icon in
+            guard let source = icon["src"] as? String,
+                  let iconURL = URL(string: source, relativeTo: response.url)?.absoluteURL.absoluteString else {
+                return nil
+            }
+            let sizes = (icon["sizes"] as? String ?? "").split(separator: " ").compactMap { size -> Int? in
+                Int(size.split(separator: "x").first ?? "")
+            }
+            let largestSize = sizes.max() ?? 0
+            guard largestSize == 0 || largestSize >= 96 else { return nil }
+            return NetworkIconCandidate(
+                iconURL: iconURL,
+                score: largestSize >= 192 ? 460 : 360,
+                title: response.url?.host ?? "Сайт"
             )
         }
+    }
+
+    private func findIconifyBrandIcons(title: String, rawURL: String) -> [NetworkIconCandidate] {
+        let queries = networkIconSearchQueries(title: title, rawURL: rawURL)
+        var iconNames = Set<String>()
+        for query in queries {
+            guard let encodedQuery = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                  let searchURL = URL(string: "https://api.iconify.design/search?query=\(encodedQuery)&prefixes=simple-icons,logos,fa6-brands,skill-icons,devicon&limit=32"),
+                  let (data, _) = try? fetchURL(searchURL, userAgent: Self.appStoreUserAgent, maxBytes: 300_000),
+                  let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let icons = payload["icons"] as? [String] else { continue }
+            iconNames.formUnion(icons)
+        }
+
+        let normalizedQueries = queries.map(normalizeNetworkIconQuery).filter { !$0.isEmpty }
+        return iconNames.compactMap { name in
+            let score = iconifyBrandScore(name: name, normalizedQueries: normalizedQueries)
+            guard score >= 420 else { return nil }
+            return NetworkIconCandidate(
+                iconURL: "https://api.iconify.design/\(name).svg",
+                score: score,
+                title: iconifyIconTitle(name)
+            )
+        }
+        .sorted { $0.score > $1.score }
+        .prefix(3)
+        .map { $0 }
+    }
+
+    private func networkIconSearchQueries(title: String, rawURL: String) -> [String] {
+        let hostname = normalizedHTTPURL(rawURL)?.host?
+            .replacingOccurrences(of: "www.", with: "", options: [.anchored, .caseInsensitive]) ?? ""
+        let titleParts = title.split(whereSeparator: { $0.isWhitespace || "._-/".contains($0) })
+            .map(String.init)
+            .filter { isUsefulNetworkIconTerm($0) }
+        let normalizedTitle = title.replacingOccurrences(of: #"[._\-/]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let domainParts = hostname.split(separator: ".").map(String.init).filter { isUsefulNetworkIconTerm($0) }
+        var seen = Set<String>()
+        let candidates = [title.count >= 3 ? title : "", normalizedTitle.count >= 3 ? normalizedTitle : "", titleParts.prefix(2).joined(separator: " ")] + titleParts + domainParts
+        return candidates
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+            .prefix(6)
+            .map { $0 }
+    }
+
+    private func normalizedHTTPURL(_ rawURL: String) -> URL? {
+        let value = rawURL.hasPrefix("http://") || rawURL.hasPrefix("https://") ? rawURL : rawURL.isEmpty ? "" : "https://\(rawURL)"
+        guard let url = URL(string: value), let scheme = url.scheme, ["http", "https"].contains(scheme) else { return nil }
+        return url
+    }
+
+    private func iconifyBrandScore(name: String, normalizedQueries: [String]) -> Int {
+        let iconName = normalizeNetworkIconQuery(String(name.split(separator: ":").last ?? ""))
+        let queryScore = normalizedQueries.map { query -> Int in
+            if iconName == query { return 1000 }
+            if query.count < 4 { return 0 }
+            if iconName.hasPrefix(query) || query.hasPrefix(iconName) { return 820 }
+            if iconName.contains(query) || query.contains(iconName) { return 650 }
+            return 0
+        }.max() ?? 0
+        let collectionBonus = name.hasPrefix("logos:") ? 80 : name.hasPrefix("simple-icons:") ? 60 : 0
+        return queryScore + collectionBonus
+    }
+
+    private func normalizeNetworkIconQuery(_ value: String) -> String {
+        value.lowercased().unicodeScalars
+            .filter { CharacterSet.alphanumerics.contains($0) }
+            .map(String.init)
+            .joined()
+    }
+
+    private func isUsefulNetworkIconTerm(_ value: String) -> Bool {
+        let normalized = normalizeNetworkIconQuery(value)
+        let genericTerms: Set<String> = ["app", "biz", "com", "edu", "gov", "info", "io", "me", "mobi", "mos", "net", "org", "pro", "ru", "su", "tv", "uk", "us", "www"]
+        return normalized.count >= 4 && !genericTerms.contains(normalized)
+    }
+
+    private func pageIconTitle(html: String, fallbackURL: URL?) -> String {
+        let title = firstCapture(pattern: #"<title[^>]*>([^<]+)</title>"#, in: html)
+            ?? fallbackURL?.host
+            ?? "Сайт"
+        return title.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func iconifyIconTitle(_ name: String) -> String {
+        name.split(separator: ":").last?
+            .split(whereSeparator: { $0 == "-" || $0 == "_" })
+            .map { $0.prefix(1).uppercased() + $0.dropFirst() }
+            .joined(separator: " ") ?? name
+    }
+
+    private func resolveOfficialSiteURL(rawURL: String, title: String) throws -> URL {
+        let normalized = rawURL.hasPrefix("http://") || rawURL.hasPrefix("https://") ? rawURL : rawURL.isEmpty ? "" : "https://\(rawURL)"
+        if let suppliedURL = URL(string: normalized), let scheme = suppliedURL.scheme, ["http", "https"].contains(scheme) {
+            return suppliedURL
+        }
+
+        guard !title.isEmpty,
+              let searchURL = URL(string: "https://api.duckduckgo.com/?q=\(title.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? title)&format=json&no_html=1") else {
+            throw AppStoreIconError.invalidSearchURL
+        }
+        let (data, _) = try fetchURL(searchURL, userAgent: Self.appStoreUserAgent, maxBytes: 300_000)
+        let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let resultURL = payload?["AbstractURL"] as? String,
+              let officialURL = URL(string: resultURL),
+              let scheme = officialURL.scheme,
+              ["http", "https"].contains(scheme) else {
+            throw AppStoreIconError.invalidResponse
+        }
+        return officialURL
     }
 
     private func makeSearchSuggestionsResponse(requestPath: String) -> Data {
@@ -916,7 +1440,7 @@ final class ProductionWebServer {
 
         let (data, response) = try fetchURL(
             url,
-            userAgent: "Mozilla/5.0 Launey/0.1.5",
+            userAgent: "Mozilla/5.0 Launey/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown")",
             maxBytes: 262_144
         )
         guard (200..<300).contains(response.statusCode) else {
@@ -1054,277 +1578,42 @@ final class ProductionWebServer {
         }
     }
 
-    private func findSiteIcons(rawURL: String) throws -> [String: Any] {
-        let pageURL = try normalizeSiteURL(rawURL)
-        try validateExternalSiteURL(pageURL)
-
-        let cacheKey = pageURL.absoluteString
-        let now = Date()
-        if let cached = siteIconsCache[cacheKey], cached.expiresAt > now {
-            return cached.payload
-        }
-
-        let payload: [String: Any]
-        do {
-            let (data, response) = try fetchURL(
-                pageURL,
-                userAgent: Self.appStoreUserAgent,
-                maxBytes: Self.maximumSiteHTMLBytes,
-                validatesExternalSiteURL: true
-            )
-
-            guard let html = String(data: data, encoding: .utf8),
-                  let resolvedPageURL = response.url else {
-                payload = buildFallbackSiteIconsPayload(pageURL: pageURL)
-                siteIconsCache[cacheKey] = SiteIconsCacheEntry(
-                    expiresAt: now.addingTimeInterval(Self.siteIconsCacheTTL),
-                    payload: payload
-                )
-                return payload
-            }
-
-            var candidates: [String: SiteIconCandidate] = [:]
-            collectHTMLLinkCandidates(html: html, pageURL: resolvedPageURL, candidates: &candidates)
-            collectMetaCandidates(html: html, pageURL: resolvedPageURL, candidates: &candidates)
-            collectManifestCandidates(html: html, pageURL: resolvedPageURL, candidates: &candidates)
-            collectFallbackCandidates(pageURL: resolvedPageURL, candidates: &candidates)
-
-            let sorted = sortedSiteCandidates(candidates)
-            if sorted.isEmpty {
-                payload = buildFallbackSiteIconsPayload(pageURL: resolvedPageURL)
-            } else {
-                payload = [
-                    "ok": true,
-                    "domain": resolvedPageURL.host ?? pageURL.host ?? "",
-                    "candidates": sorted.map(\.json),
-                ]
-            }
-        } catch SiteIconsError.unsafeURL, SiteIconsError.invalidURL {
-            throw SiteIconsError.unsafeURL
-        } catch {
-            payload = buildFallbackSiteIconsPayload(pageURL: pageURL)
-        }
-
-        siteIconsCache[cacheKey] = SiteIconsCacheEntry(
-            expiresAt: now.addingTimeInterval(Self.siteIconsCacheTTL),
-            payload: payload
-        )
-        return payload
-    }
-
-    private func buildFallbackSiteIconsPayload(pageURL: URL) -> [String: Any] {
-        var candidates: [String: SiteIconCandidate] = [:]
-        collectFallbackCandidates(pageURL: pageURL, candidates: &candidates)
-        let sorted = sortedSiteCandidates(candidates)
-
-        guard !sorted.isEmpty else {
-            return ["ok": false, "error": "Иконки не найдены"]
-        }
-
-        return [
-            "ok": true,
-            "domain": pageURL.host ?? "",
-            "candidates": sorted.map(\.json),
-        ]
-    }
-
-    private func collectHTMLLinkCandidates(
-        html: String,
-        pageURL: URL,
-        candidates: inout [String: SiteIconCandidate]
-    ) {
-        for tag in captureMatches(pattern: #"<link\b[^>]*>"#, in: html, captureGroup: 0) {
-            let rel = readHTMLAttribute(tag: tag, attribute: "rel")?
-                .lowercased()
-                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard let href = readHTMLAttribute(tag: tag, attribute: "href"),
-                  let absoluteURL = absoluteURLString(href, baseURL: pageURL) else {
-                continue
-            }
-
-            if rel.contains("apple-touch-icon-precomposed") || rel.contains("apple-touch-icon") {
-                upsertSiteCandidate(
-                    &candidates,
-                    type: "apple-touch-icon",
-                    url: absoluteURL,
-                    previewURL: absoluteURL,
-                    source: "Apple Touch Icon",
-                    score: 96 + scoreFromDeclaredSizes(readHTMLAttribute(tag: tag, attribute: "sizes"))
-                )
-                continue
-            }
-
-            if rel.contains("shortcut icon") || rel == "icon" || rel.contains(" icon") || rel.contains("mask-icon") {
-                upsertSiteCandidate(
-                    &candidates,
-                    type: "favicon",
-                    url: absoluteURL,
-                    previewURL: absoluteURL,
-                    source: rel.contains("mask-icon") ? "Mask Icon" : "Favicon",
-                    score: 38 + scoreFromDeclaredSizes(readHTMLAttribute(tag: tag, attribute: "sizes"))
-                )
-            }
-        }
-    }
-
-    private func collectMetaCandidates(
-        html: String,
-        pageURL: URL,
-        candidates: inout [String: SiteIconCandidate]
-    ) {
-        for tag in captureMatches(pattern: #"<meta\b[^>]*>"#, in: html, captureGroup: 0) {
-            let property = readHTMLAttribute(tag: tag, attribute: "property")?.lowercased()
-            let name = readHTMLAttribute(tag: tag, attribute: "name")?.lowercased()
-            guard (property == "og:image" || name == "twitter:image"),
-                  let content = readHTMLAttribute(tag: tag, attribute: "content"),
-                  let absoluteURL = absoluteURLString(content, baseURL: pageURL) else {
-                continue
-            }
-
-            upsertSiteCandidate(
-                &candidates,
-                type: "og-image",
-                url: absoluteURL,
-                previewURL: absoluteURL,
-                source: property == "og:image" ? "Open Graph" : "Twitter",
-                score: 64 + scoreFromURLSize(absoluteURL)
-            )
-        }
-    }
-
-    private func collectManifestCandidates(
-        html: String,
-        pageURL: URL,
-        candidates: inout [String: SiteIconCandidate]
-    ) {
-        guard let manifestURL = findManifestURL(html: html, pageURL: pageURL) else {
-            return
-        }
-
-        do {
-            let (data, _) = try fetchURL(
-                manifestURL,
-                userAgent: Self.appStoreUserAgent,
-                maxBytes: Self.maximumSiteManifestBytes,
-                validatesExternalSiteURL: true
-            )
-            let payload = try JSONDecoder().decode(SiteManifestPayload.self, from: data)
-
-            for icon in payload.icons ?? [] {
-                guard let src = icon.src,
-                      let absoluteURL = absoluteURLString(src, baseURL: manifestURL) else {
-                    continue
-                }
-
-                let mimeBonus: Int
-                if icon.type?.contains("svg") == true {
-                    mimeBonus = 4
-                } else if icon.type?.contains("png") == true {
-                    mimeBonus = 8
-                } else {
-                    mimeBonus = 0
-                }
-
-                upsertSiteCandidate(
-                    &candidates,
-                    type: "manifest",
-                    url: absoluteURL,
-                    previewURL: absoluteURL,
-                    source: "Manifest Icon",
-                    score: 84 + scoreFromDeclaredSizes(icon.sizes) + mimeBonus + scoreFromURLSize(absoluteURL)
-                )
-            }
-        } catch {
-            return
-        }
-    }
-
-    private func findManifestURL(html: String, pageURL: URL) -> URL? {
-        for tag in captureMatches(pattern: #"<link\b[^>]*>"#, in: html, captureGroup: 0) {
-            let rel = readHTMLAttribute(tag: tag, attribute: "rel")?.lowercased() ?? ""
-            guard rel.contains("manifest"),
-                  let href = readHTMLAttribute(tag: tag, attribute: "href"),
-                  let absoluteURL = absoluteURL(href, baseURL: pageURL) else {
-                continue
-            }
-
-            return absoluteURL
-        }
-
-        return nil
-    }
-
-    private func collectFallbackCandidates(pageURL: URL, candidates: inout [String: SiteIconCandidate]) {
-        guard let host = pageURL.host,
-              let scheme = pageURL.scheme,
-              let originURL = URL(string: "\(scheme)://\(host)") else {
-            return
-        }
-
-        let faviconURL = originURL.appendingPathComponent("favicon.ico").absoluteString
-        let googleURL = "https://www.google.com/s2/favicons?domain=\(percentEncodeQueryValue(host))&sz=256"
-
-        upsertSiteCandidate(
-            &candidates,
-            type: "favicon",
-            url: faviconURL,
-            previewURL: faviconURL,
-            source: "Favicon fallback",
-            score: 25
-        )
-
-        upsertSiteCandidate(
-            &candidates,
-            type: "google-favicon",
-            url: googleURL,
-            previewURL: googleURL,
-            source: "Google Favicon",
-            score: 18
-        )
-    }
-
-    private func sortedSiteCandidates(_ candidates: [String: SiteIconCandidate]) -> [SiteIconCandidate] {
-        candidates.values.sorted { lhs, rhs in
-            if lhs.score == rhs.score {
-                return lhs.previewURL < rhs.previewURL
-            }
-            return lhs.score > rhs.score
-        }
-    }
-
-    private func upsertSiteCandidate(
-        _ candidates: inout [String: SiteIconCandidate],
-        type: String,
-        url: String,
-        previewURL: String,
-        source: String,
-        score: Int
-    ) {
-        if let current = candidates[previewURL], current.score >= score {
-            return
-        }
-
-        candidates[previewURL] = SiteIconCandidate(
-            id: "\(type)-\(javascriptStyleHash(previewURL))",
-            type: type,
-            url: url,
-            previewURL: previewURL,
-            source: source,
-            score: score
-        )
-    }
-
     private func findAppStoreIcon(query: String, country: String?) throws -> [String: Any] {
         let countries = country.map { [$0] } ?? Self.appStoreCountries
 
+        // Store availability differs by region and a VPN/proxy can leave one
+        // country endpoint hanging. Query regions independently: one failure
+        // must not prevent the remaining stores from returning usable icons.
+        let group = DispatchGroup()
+        let resultLock = NSLock()
+        var payloads: [String: [String: Any]] = [:]
+
         for countryCode in countries {
-            let payload = try findAppStoreIconsByCountry(query: query, country: countryCode)
-            if (payload["ok"] as? Bool) == true {
-                return payload
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                defer { group.leave() }
+                guard let self,
+                      let payload = try? self.findAppStoreIconsByCountry(query: query, country: countryCode),
+                      (payload["ok"] as? Bool) == true else {
+                    return
+                }
+
+                resultLock.lock()
+                payloads[countryCode] = payload
+                resultLock.unlock()
             }
         }
 
+        _ = group.wait(timeout: .now() + Self.appStoreRequestTimeout + 1)
+
+        for countryCode in countries {
+            resultLock.lock()
+            let payload = payloads[countryCode]
+            resultLock.unlock()
+            if let payload {
+                return payload
+            }
+        }
         return ["ok": false, "error": "Иконка не найдена в App Store"]
     }
 
@@ -1333,7 +1622,7 @@ final class ProductionWebServer {
             throw AppStoreIconError.invalidSearchURL
         }
 
-        let (data, _) = try fetchURL(searchURL, userAgent: nil)
+        let (data, _) = try fetchURL(searchURL, userAgent: nil, timeout: Self.appStoreRequestTimeout)
         let searchPayload = try JSONDecoder().decode(AppStoreSearchPayload.self, from: data)
 
         let relevantCandidates = (searchPayload.results ?? [])
@@ -1360,12 +1649,26 @@ final class ProductionWebServer {
                     iconURL: iconURL,
                     country: country,
                     matchedName: candidate.app.trackName ?? "",
+                    bundleId: candidate.app.bundleId ?? "",
                     score: candidate.score
                 )
             )
         }
 
-        guard let first = results.first else {
+        var seenApps = Set<String>()
+        var seenArtwork = Set<String>()
+        let uniqueResults = results.filter { result in
+            let appKey = result.bundleId.isEmpty ? result.appURL : appStoreProductKey(result.bundleId)
+            let artworkKey = appStoreArtworkKey(result.iconURL)
+            guard !seenApps.contains(appKey), !seenArtwork.contains(artworkKey) else {
+                return false
+            }
+            seenApps.insert(appKey)
+            seenArtwork.insert(artworkKey)
+            return true
+        }
+
+        guard let first = uniqueResults.first else {
             return ["ok": false, "error": "Иконка не найдена в App Store"]
         }
 
@@ -1377,7 +1680,7 @@ final class ProductionWebServer {
             "country": first.country,
             "matchedName": first.matchedName,
             "score": first.score,
-            "results": results.map(\.json),
+            "results": uniqueResults.map(\.json),
         ]
     }
 
@@ -1601,6 +1904,24 @@ final class ProductionWebServer {
         )
     }
 
+    private func appStoreArtworkKey(_ url: String) -> String {
+        guard let components = URLComponents(string: url) else {
+            return url
+        }
+
+        return components.path
+            .replacingOccurrences(
+                of: #"/(?:100|120|180|400|512)x(?:100|120|180|400|512)bb(?:-\d+)?(?=\.)"#,
+                with: "/artwork",
+                options: .regularExpression
+            )
+            .replacingOccurrences(of: #"\.(?:webp|png|jpe?g)$"#, with: "", options: .regularExpression)
+    }
+
+    private func appStoreProductKey(_ bundleId: String) -> String {
+        bundleId.replacingOccurrences(of: #"[A-Z]{2}$"#, with: "", options: .regularExpression)
+    }
+
     private func parseRequest(from data: Data) -> HTTPRequest? {
         guard let separatorRange = data.range(of: Data("\r\n\r\n".utf8)) else {
             return nil
@@ -1757,6 +2078,21 @@ final class ProductionWebServer {
 
     private func makeJSONResponse(status: Int, reason: String, body: [String: String]) -> Data {
         makeJSONObjectResponse(status: status, reason: reason, object: body)
+    }
+
+    private func makeEncodableJSONResponse<Payload: Encodable>(
+        status: Int,
+        reason: String,
+        payload: Payload
+    ) -> Data {
+        guard let object = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(payload)) else {
+            return makeJSONResponse(
+                status: 500,
+                reason: "Internal Server Error",
+                body: ["error": "Failed to encode response"]
+            )
+        }
+        return makeJSONObjectResponse(status: status, reason: reason, object: object)
     }
 
     private func makeJSONObjectResponse(status: Int, reason: String, object: Any) -> Data {
@@ -1953,157 +2289,15 @@ final class ProductionWebServer {
         return components.queryItems?.first { $0.name == name }?.value
     }
 
-    private func normalizeSiteURL(_ rawURL: String) throws -> URL {
-        let value = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else {
-            throw SiteIconsError.invalidURL
-        }
-
-        let prefixed = value.range(of: #"^https?://"#, options: [.regularExpression, .caseInsensitive]) == nil
-            ? "https://\(value)"
-            : value
-
-        guard let url = URL(string: prefixed),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              url.host?.isEmpty == false else {
-            throw SiteIconsError.invalidURL
-        }
-
-        return url
-    }
-
-    private func validateExternalSiteURL(_ url: URL) throws {
-        guard let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !host.isEmpty else {
-            throw SiteIconsError.invalidURL
-        }
-
-        guard !isUnsafeHost(host) else {
-            throw SiteIconsError.unsafeURL
-        }
-    }
-
-    private func isUnsafeHost(_ host: String) -> Bool {
-        let normalizedHost = host
-            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-            .lowercased()
-
-        if normalizedHost == "localhost" || normalizedHost.hasSuffix(".localhost") {
-            return true
-        }
-
-        if isUnsafeIPv4Address(normalizedHost) || isUnsafeIPv6Address(normalizedHost) {
-            return true
-        }
-
-        return resolvedAddresses(for: normalizedHost).contains { address in
-            isUnsafeIPv4Address(address) || isUnsafeIPv6Address(address)
-        }
-    }
-
-    private func resolvedAddresses(for host: String) -> [String] {
-        var hints = addrinfo(
-            ai_flags: AI_ADDRCONFIG,
-            ai_family: AF_UNSPEC,
-            ai_socktype: SOCK_STREAM,
-            ai_protocol: IPPROTO_TCP,
-            ai_addrlen: 0,
-            ai_canonname: nil,
-            ai_addr: nil,
-            ai_next: nil
-        )
-        var result: UnsafeMutablePointer<addrinfo>?
-
-        guard getaddrinfo(host, nil, &hints, &result) == 0, let result else {
-            return []
-        }
-        defer { freeaddrinfo(result) }
-
-        var addresses: [String] = []
-        var pointer: UnsafeMutablePointer<addrinfo>? = result
-        while let current = pointer {
-            let family = current.pointee.ai_family
-            if family == AF_INET {
-                var addr = current.pointee.ai_addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
-                var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-                if inet_ntop(AF_INET, &addr, &buffer, socklen_t(INET_ADDRSTRLEN)) != nil {
-                    addresses.append(String(cString: buffer))
-                }
-            } else if family == AF_INET6 {
-                var addr = current.pointee.ai_addr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
-                var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
-                if inet_ntop(AF_INET6, &addr, &buffer, socklen_t(INET6_ADDRSTRLEN)) != nil {
-                    addresses.append(String(cString: buffer))
-                }
-            }
-            pointer = current.pointee.ai_next
-        }
-
-        return addresses
-    }
-
-    private func isUnsafeIPv4Address(_ value: String) -> Bool {
-        var address = in_addr()
-        guard inet_pton(AF_INET, value, &address) == 1 else {
-            return false
-        }
-
-        let octets = withUnsafeBytes(of: address) { Array($0) }
-        guard octets.count == 4 else {
-            return true
-        }
-
-        let first = octets[0]
-        let second = octets[1]
-
-        return first == 0 ||
-            first == 10 ||
-            first == 127 ||
-            (first == 169 && second == 254) ||
-            (first == 172 && (16...31).contains(second)) ||
-            (first == 192 && second == 168)
-    }
-
-    private func isUnsafeIPv6Address(_ value: String) -> Bool {
-        var address = in6_addr()
-        guard inet_pton(AF_INET6, value, &address) == 1 else {
-            return false
-        }
-
-        let bytes = withUnsafeBytes(of: address) { Array($0) }
-        guard bytes.count == 16 else {
-            return true
-        }
-
-        let isLoopback = bytes.prefix(15).allSatisfy { $0 == 0 } && bytes[15] == 1
-        let isUnspecified = bytes.allSatisfy { $0 == 0 }
-        let isUniqueLocal = (bytes[0] & 0xfe) == 0xfc
-        let isLinkLocal = bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80
-        let isIPv4Mapped = bytes.prefix(10).allSatisfy { $0 == 0 } && bytes[10] == 0xff && bytes[11] == 0xff
-
-        if isIPv4Mapped {
-            let mappedIPv4 = "\(bytes[12]).\(bytes[13]).\(bytes[14]).\(bytes[15])"
-            return isUnsafeIPv4Address(mappedIPv4)
-        }
-
-        return isLoopback || isUnspecified || isUniqueLocal || isLinkLocal
-    }
-
     private func fetchURL(
         _ url: URL,
         userAgent: String?,
         maxBytes: Int? = nil,
-        validatesExternalSiteURL: Bool = false
+        timeout: TimeInterval? = nil
     ) throws -> (Data, HTTPURLResponse) {
-        if validatesExternalSiteURL {
-            try validateExternalSiteURL(url)
-        }
-
+        let requestTimeout = timeout ?? Self.externalRequestTimeout
         var request = URLRequest(url: url)
-        request.timeoutInterval = 8
+        request.timeoutInterval = requestTimeout
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         if let userAgent {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
@@ -2112,17 +2306,9 @@ final class ProductionWebServer {
         let semaphore = DispatchSemaphore(value: 0)
         let resultBox = DownloadResultBox()
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 8
-        configuration.timeoutIntervalForResource = 12
-        let delegate = validatesExternalSiteURL
-            ? SecureRedirectDelegate { [weak self] url in
-                guard let self else {
-                    return false
-                }
-                return (try? self.validateExternalSiteURL(url)) != nil
-            }
-            : nil
-        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        configuration.timeoutIntervalForRequest = requestTimeout
+        configuration.timeoutIntervalForResource = requestTimeout
+        let session = URLSession(configuration: configuration)
 
         let task = session.dataTask(with: request) { data, response, error in
             defer { semaphore.signal() }
@@ -2140,7 +2326,14 @@ final class ProductionWebServer {
             resultBox.store(.success((data, response)))
         }
         task.resume()
-        semaphore.wait()
+        // URLSession normally honours its request timeout, but a broken VPN or
+        // proxy can leave the task without a completion callback. Never let a
+        // single external icon lookup keep the local HTTP connection open.
+        guard semaphore.wait(timeout: .now() + requestTimeout + 1) == .success else {
+            task.cancel()
+            session.invalidateAndCancel()
+            throw AppStoreIconError.networkFailed
+        }
         session.invalidateAndCancel()
 
         guard let result = resultBox.load() else {
@@ -2152,16 +2345,12 @@ final class ProductionWebServer {
             throw AppStoreIconError.invalidResponse
         }
 
-        if validatesExternalSiteURL, let finalURL = httpResponse.url {
-            try validateExternalSiteURL(finalURL)
-        }
-
         guard (200..<300).contains(httpResponse.statusCode) else {
             throw AppStoreIconError.networkFailed
         }
 
         if let maxBytes, data.count > maxBytes {
-            throw SiteIconsError.responseTooLarge
+            throw AppStoreIconError.invalidResponse
         }
 
         return (data, httpResponse)
@@ -2189,106 +2378,6 @@ final class ProductionWebServer {
 
     private func firstCapture(pattern: String, in text: String, captureGroup: Int = 1) -> String? {
         captureMatches(pattern: pattern, in: text, captureGroup: captureGroup).first
-    }
-
-    private func readHTMLAttribute(tag: String, attribute: String) -> String? {
-        firstCapture(
-            pattern: #"\#(attribute)\s*=\s*["']([^"']+)["']"#,
-            in: tag,
-            captureGroup: 1
-        )?.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func absoluteURLString(_ value: String, baseURL: URL) -> String? {
-        absoluteURL(value, baseURL: baseURL)?.absoluteString
-    }
-
-    private func absoluteURL(_ value: String, baseURL: URL) -> URL? {
-        guard let url = URL(string: value, relativeTo: baseURL)?.absoluteURL,
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else {
-            return nil
-        }
-
-        return url
-    }
-
-    private func scoreFromDeclaredSizes(_ sizesValue: String?) -> Int {
-        guard let sizesValue, !sizesValue.isEmpty else {
-            return 0
-        }
-
-        var score = 0
-        for token in sizesValue.split(whereSeparator: { $0.isWhitespace }) {
-            guard let widthString = firstCapture(pattern: #"(\d{2,4})x(\d{2,4})"#, in: String(token)),
-                  let heightString = firstCapture(pattern: #"(\d{2,4})x(\d{2,4})"#, in: String(token), captureGroup: 2),
-                  let width = Double(widthString),
-                  let height = Double(heightString) else {
-                continue
-            }
-
-            let minSide = min(width, height)
-            let ratio = max(width, height) / max(1, minSide)
-
-            if minSide >= 512 {
-                score += 16
-            } else if minSide >= 192 {
-                score += 12
-            } else if minSide >= 180 {
-                score += 9
-            } else if minSide >= 96 {
-                score += 4
-            }
-
-            if ratio <= 1.2 {
-                score += 4
-            }
-        }
-
-        return score
-    }
-
-    private func scoreFromURLSize(_ url: String) -> Int {
-        let lower = url.lowercased()
-        guard let widthString = firstCapture(pattern: #"(\d{2,4})[x_](\d{2,4})"#, in: lower),
-              let heightString = firstCapture(pattern: #"(\d{2,4})[x_](\d{2,4})"#, in: lower, captureGroup: 2),
-              let width = Double(widthString),
-              let height = Double(heightString) else {
-            return lower.hasSuffix(".svg") ? 6 : 0
-        }
-
-        let minSide = min(width, height)
-        let ratio = max(width, height) / max(1, minSide)
-        var score = 0
-
-        if minSide >= 512 {
-            score += 16
-        } else if minSide >= 192 {
-            score += 11
-        } else if minSide >= 180 {
-            score += 8
-        } else if minSide >= 96 {
-            score += 3
-        }
-
-        if ratio <= 1.2 {
-            score += 4
-        }
-
-        return score
-    }
-
-    private func javascriptStyleHash(_ value: String) -> String {
-        var hash: Int32 = 0
-        for scalar in value.unicodeScalars {
-            hash = Int32(truncatingIfNeeded: (Int(hash) << 5) - Int(hash) + Int(scalar.value))
-        }
-
-        return String(abs(Int(hash)), radix: 36)
-    }
-
-    private func percentEncodeQueryValue(_ value: String) -> String {
-        value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? value
     }
 
     private func resolveRuntimeFileURL(
@@ -2378,11 +2467,15 @@ final class ProductionWebServer {
 
         var warnings: [String] = []
         var localIconPaths = Set<String>()
+        var localBackgroundPaths = Set<String>()
         let spaces = sanitizeExportSpaces(
             rawSpaces,
             warnings: &warnings,
-            localIconPaths: &localIconPaths
+            localIconPaths: &localIconPaths,
+            localBackgroundPaths: &localBackgroundPaths
         )
+
+        collectLocalBackgroundPath(from: settings.background, into: &localBackgroundPaths)
 
         let activeSpaceId = (payload["activeSpaceId"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2392,6 +2485,7 @@ final class ProductionWebServer {
 
         let settingsJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(settings))
         let iconAssets = readIconAssets(paths: localIconPaths, warnings: &warnings)
+        let backgroundAssets = readBackgroundAssets(paths: localBackgroundPaths, warnings: &warnings)
 
         var export: [String: Any] = [
             "version": 1,
@@ -2400,7 +2494,7 @@ final class ProductionWebServer {
             "settings": settingsJSON,
             "spaces": spaces,
             "activeSpaceId": resolvedActiveSpaceId,
-            "assets": ["icons": iconAssets],
+            "assets": ["icons": iconAssets, "backgrounds": backgroundAssets],
         ]
 
         if !warnings.isEmpty {
@@ -2414,7 +2508,9 @@ final class ProductionWebServer {
         spaces: [[String: Any]],
         activeSpaceId: String,
         settings: AppSettings,
-        icons: [RestoredIcon],
+        assets: [RestoredAsset],
+        iconCount: Int,
+        backgroundCount: Int,
         warnings: [String]
     ) {
         let object: Any
@@ -2450,7 +2546,7 @@ final class ProductionWebServer {
         }
 
         let spaces = sanitizeImportedSpaces(rawSpaces)
-        let icons = try parseImportedIcons(file["assets"])
+        let importedAssets = try parseImportedAssets(file["assets"])
         let warnings = (file["warnings"] as? [Any])?
             .compactMap { $0 as? String } ?? []
 
@@ -2458,7 +2554,9 @@ final class ProductionWebServer {
             spaces: spaces,
             activeSpaceId: activeSpaceId,
             settings: settings,
-            icons: icons,
+            assets: importedAssets.assets,
+            iconCount: importedAssets.iconCount,
+            backgroundCount: importedAssets.backgroundCount,
             warnings: warnings
         )
     }
@@ -2539,21 +2637,30 @@ final class ProductionWebServer {
         return nil
     }
 
-    private func parseImportedIcons(_ assetsValue: Any?) throws -> [RestoredIcon] {
+    private func parseImportedAssets(_ assetsValue: Any?) throws -> (
+        assets: [RestoredAsset],
+        iconCount: Int,
+        backgroundCount: Int
+    ) {
         guard let assetsValue else {
-            return []
+            return ([], 0, 0)
         }
         guard let assets = assetsValue as? [String: Any] else {
             throw ImportError.invalidPayload
         }
-        guard let iconsValue = assets["icons"] else {
-            return []
-        }
-        guard let icons = iconsValue as? [String: Any] else {
+
+        let icons = try parseImportedAssetGroup(assets["icons"])
+        let backgrounds = try parseImportedAssetGroup(assets["backgrounds"])
+        return (icons + backgrounds, icons.count, backgrounds.count)
+    }
+
+    private func parseImportedAssetGroup(_ value: Any?) throws -> [RestoredAsset] {
+        guard let value else { return [] }
+        guard let entries = value as? [String: Any] else {
             throw ImportError.invalidPayload
         }
 
-        return try icons.map { path, value in
+        return try entries.map { path, value in
             guard let payload = value as? [String: Any],
                   payload["mimeType"] is String,
                   let encodedData = payload["data"] as? String,
@@ -2562,7 +2669,7 @@ final class ProductionWebServer {
             }
 
             let fileURL = try importDestinationURL(for: path)
-            return RestoredIcon(fileURL: fileURL, data: data)
+            return RestoredAsset(fileURL: fileURL, data: data)
         }
     }
 
@@ -2576,6 +2683,9 @@ final class ProductionWebServer {
         } else if path.hasPrefix("/icon-cache/") {
             directoryURL = try resolveIconCacheDirectory()
             prefix = "/icon-cache/"
+        } else if path.hasPrefix("/user-backgrounds/") {
+            directoryURL = try resolveUserBackgroundsDirectory()
+            prefix = "/user-backgrounds/"
         } else {
             throw ImportError.invalidPayload
         }
@@ -2601,7 +2711,8 @@ final class ProductionWebServer {
     private func sanitizeExportSpaces(
         _ values: [Any],
         warnings: inout [String],
-        localIconPaths: inout Set<String>
+        localIconPaths: inout Set<String>,
+        localBackgroundPaths: inout Set<String>
     ) -> [[String: Any]] {
         values.compactMap { value in
             guard let payload = value as? [String: Any],
@@ -2627,6 +2738,7 @@ final class ProductionWebServer {
 
             if let background = payload["background"] as? [String: Any] {
                 space["background"] = background
+                collectLocalBackgroundPath(from: background, into: &localBackgroundPaths)
             }
 
             return space
@@ -2774,6 +2886,59 @@ final class ProductionWebServer {
         return assets
     }
 
+    private func collectLocalBackgroundPath(
+        from background: AppSettings.Background,
+        into paths: inout Set<String>
+    ) {
+        collectLocalBackgroundPath(from: background.value, into: &paths)
+    }
+
+    private func collectLocalBackgroundPath(
+        from background: [String: Any],
+        into paths: inout Set<String>
+    ) {
+        collectLocalBackgroundPath(from: background["value"] as? String, into: &paths)
+    }
+
+    private func collectLocalBackgroundPath(
+        from value: String?,
+        into paths: inout Set<String>
+    ) {
+        guard let value, value.hasPrefix("/user-backgrounds/") else { return }
+        paths.insert(value)
+    }
+
+    private func readBackgroundAssets(
+        paths: Set<String>,
+        warnings: inout [String]
+    ) -> [String: Any] {
+        var assets: [String: Any] = [:]
+
+        for path in paths.sorted() {
+            do {
+                let directoryURL = try resolveUserBackgroundsDirectory()
+                guard let fileURL = resolveRuntimeFileURL(
+                    requestedPath: path,
+                    urlPrefix: "/user-backgrounds/",
+                    directoryURL: directoryURL
+                ) else {
+                    warnings.append("Файл фона не найден: \(path)")
+                    continue
+                }
+
+                let data = try Data(contentsOf: fileURL)
+                assets[path] = [
+                    "mimeType": mimeType(for: fileURL.pathExtension),
+                    "data": data.base64EncodedString(),
+                ]
+            } catch {
+                warnings.append("Не удалось прочитать фон: \(path)")
+            }
+        }
+
+        return assets
+    }
+
     private func sanitizeRestoreOrigin(_ value: Any?) -> [String: Any]? {
         guard let payload = value as? [String: Any],
               let spaceId = payload["spaceId"] as? String,
@@ -2797,16 +2962,20 @@ final class ProductionWebServer {
             : "#00FFF4"
         let volumePlacement = payload["volumePlacement"] as? String
         let version = (payload["version"] as? NSNumber)?.intValue ?? 0
+        // Version 3 is the current Launey Labs format.  Previously this
+        // sanitizer only recognised version 2, so a perfectly valid v3
+        // customization was imported with the icon scale reset to 100.
+        let hasCompatibleScale = version == 2 || version == 3
 
         return [
-            "version": 2,
-            "scale": version == 2 ? min(120, max(50, scale.doubleValue)) : 100,
+            "version": 3,
+            "scale": hasCompatibleScale ? min(120, max(50, scale.doubleValue)) : 100,
             "hasBackground": hasBackground,
             "backgroundColor": color,
-            "volumeAlpha": clampedNumber(payload["volumeAlpha"], min: 0, max: 100, fallback: 40),
+            "volumeAlpha": clampedNumber(payload["volumeAlpha"], min: 0, max: 100, fallback: 30),
             "volumePlacement": volumePlacement == "below" ? "below" : "above",
-            "edgeAlpha": clampedNumber(payload["edgeAlpha"], min: 0, max: 100, fallback: 100),
-            "edgeThickness": roundedNumber(payload["edgeThickness"], min: 0, max: 3, fallback: 2),
+            "edgeAlpha": clampedNumber(payload["edgeAlpha"], min: 0, max: 100, fallback: 50),
+            "edgeThickness": roundedNumber(payload["edgeThickness"], min: 0, max: 3, fallback: 1.5),
         ]
     }
 
@@ -2887,44 +3056,25 @@ final class ProductionWebServer {
     }
 
     private func downloadRemoteIcon(from url: URL) throws -> (data: Data, extensionName: String) {
-        let semaphore = DispatchSemaphore(value: 0)
-        let resultBox = DownloadResultBox()
+        // Do not use an unbounded semaphore here. A stalled CDN, VPN or proxy
+        // previously blocked the entire local server and made all shortcut
+        // images and App Store searches appear frozen.
+        let (data, response) = try fetchURL(
+            url,
+            userAgent: Self.appStoreUserAgent,
+            maxBytes: 10_000_000
+        )
 
-        let task = URLSession.shared.dataTask(with: url) { data, response, error in
-            defer { semaphore.signal() }
-
-            if let error {
-                resultBox.store(.failure(error))
-                return
-            }
-
-            guard let data, let response else {
-                resultBox.store(.failure(IconCacheError.downloadFailed))
-                return
-            }
-
-            resultBox.store(.success((data, response)))
-        }
-        task.resume()
-        semaphore.wait()
-
-        guard let result = resultBox.load() else {
+        guard !data.isEmpty else {
             throw IconCacheError.downloadFailed
         }
 
-        let (data, response) = try result.get()
-        guard let httpResponse = response as? HTTPURLResponse,
-              (200..<300).contains(httpResponse.statusCode),
-              !data.isEmpty else {
-            throw IconCacheError.downloadFailed
-        }
-
-        guard let finalScheme = httpResponse.url?.scheme?.lowercased(),
+        guard let finalScheme = response.url?.scheme?.lowercased(),
               finalScheme == "http" || finalScheme == "https" else {
             throw IconCacheError.invalidPayload
         }
 
-        guard let extensionName = resolveIconExtension(contentTypeHeader: httpResponse.value(forHTTPHeaderField: "Content-Type")) else {
+        guard let extensionName = resolveIconExtension(contentTypeHeader: response.value(forHTTPHeaderField: "Content-Type")) else {
             throw IconCacheError.unsupportedType
         }
 
@@ -3045,7 +3195,7 @@ final class ProductionWebServer {
         let normalizedWeatherLocation: String
         if let rawWeatherLocation, !rawWeatherLocation.isEmpty {
             normalizedWeatherLocation = rawWeatherLocation.caseInsensitiveCompare("Russia, Moscow") == .orderedSame
-                ? ""
+                ? AppSettings.default.weatherLocation
                 : rawWeatherLocation
         } else {
             normalizedWeatherLocation = AppSettings.default.weatherLocation
@@ -3056,11 +3206,19 @@ final class ProductionWebServer {
             searchEngine: sanitizeSearchEngine(payload["searchEngine"]),
             backgroundBlur: clampSetting(payload["backgroundBlur"]),
             backgroundDim: clampSetting(payload["backgroundDim"]),
+            dynamicBackground: (payload["dynamicBackground"] as? Bool) ?? AppSettings.default.dynamicBackground,
             checkUpdatesOnOpen: sanitizeCheckUpdatesOnOpen(payload["checkUpdatesOnOpen"]),
             weatherLocation: normalizedWeatherLocation,
+            timeZone: sanitizeTimeZone(payload["timeZone"]),
+            language: (payload["language"] as? String) == "en" ? "en" : "ru",
             background: sanitizeBackground(payload["background"]),
             syncMeta: sanitizeSyncMeta(payload["syncMeta"])
         )
+    }
+
+    private func sanitizeTimeZone(_ value: Any?) -> String {
+        guard let value = value as? String, value != "system", TimeZone(identifier: value) != nil else { return "system" }
+        return value
     }
 
     private func sanitizeSearchEngine(_ value: Any?) -> String {
@@ -3146,7 +3304,9 @@ final class ProductionWebServer {
 
         return AppSettings.SyncMeta(
             lastExportAt: sanitizeISODate(payload["lastExportAt"]),
-            lastImportAt: sanitizeISODate(payload["lastImportAt"])
+            lastImportAt: sanitizeISODate(payload["lastImportAt"]),
+            iCloudEnabled: (payload["iCloudEnabled"] as? Bool) ?? false,
+            lastICloudSyncAt: sanitizeISODate(payload["lastICloudSyncAt"])
         )
     }
 

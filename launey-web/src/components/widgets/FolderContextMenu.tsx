@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { motion } from 'framer-motion'
-import { ArrowsLeftRight, CaretRight, NotePencil, Trash } from '@phosphor-icons/react'
+import { ArrowsLeftRight, CaretRight, NotePencil, Plus, Trash } from '@phosphor-icons/react'
 import type { Space } from '../../types/space'
 import './ContextMenu.css'
 
@@ -11,6 +11,7 @@ interface FolderContextMenuProps {
   spaces: Space[]
   activeSpaceId: string
   onEdit: () => void
+  onAdd?: () => void
   onMoveToSpace: (spaceId: string) => void
   onDelete: () => void
   editLabel?: string
@@ -22,6 +23,7 @@ export function FolderContextMenu({
   spaces,
   activeSpaceId,
   onEdit,
+  onAdd,
   onMoveToSpace,
   onDelete,
   editLabel = 'Изменить',
@@ -68,6 +70,11 @@ export function FolderContextMenu({
       transition={{ duration: 0.12, ease: 'easeOut' }}
       onClick={(event) => event.stopPropagation()}
     >
+      {onAdd ? (
+        <button className="context-menu-item" type="button" onClick={onAdd}>
+          <span className="context-menu-item-content"><span className="context-menu-icon"><Plus size={13} weight="bold" /></span>Добавить</span>
+        </button>
+      ) : null}
       <button className="context-menu-item" type="button" onClick={onEdit}>
         <span className="context-menu-item-content">
           <span className="context-menu-icon">

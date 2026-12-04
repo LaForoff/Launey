@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
   <channel>
-    <title>Launey 0.1.5</title>
+    <title>Launey 0.1.6</title>
     <link>https://raw.githubusercontent.com/LaForoff/Launey/main/appcast.xml</link>
     <description>Launey app updates</description>
     <language>ru</language>
     <item>
-      <title>Launey 0.1.5</title>
-      <sparkle:releaseNotesLink>https://raw.githubusercontent.com/LaForoff/Launey/main/macos/ReleaseNotes/Launey-v0.1.5-macOS.md</sparkle:releaseNotesLink>
+      <title>Launey 0.1.6</title>
+      <sparkle:releaseNotesLink>https://raw.githubusercontent.com/LaForoff/Launey/main/macos/ReleaseNotes/Launey-v0.1.6-macOS.md</sparkle:releaseNotesLink>
       <enclosure
-        url="https://github.com/LaForoff/Launey/releases/download/v0.1.5/Launey-v0.1.5-macOS.zip"
-        sparkle:shortVersionString="0.1.5"
-        sparkle:version="6"
-        sparkle:edSignature="z+zKH+5vs1dWLPJyPW6cQuj7aoFiSMmz9+IvLM9eOUEnedKSGsQYl26V264a8wHMepQZ5X5EyAa5O1LIj9FhDQ=="
-        length="8788137"
+        url="https://github.com/LaForoff/Launey/releases/download/v0.1.6/Launey-v0.1.6-macOS.zip"
+        sparkle:shortVersionString="0.1.6"
+        sparkle:version="7"
+        sparkle:edSignature="9jkIPo6gV056WiWtE9+58fvw+3h9amIDwu9Vr2Wuc1ro7Z6kPmv7CM6y8j2cQG1K6+6aB3QswDaTRV0lZzbBCg=="
+        length="13455936"
         type="application/octet-stream"
       />
     </item>

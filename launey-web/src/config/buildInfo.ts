@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.1.5'
+export const APP_VERSION = '0.1.6'
 
 export const FEATURE_FLAGS = {
   showWhatsNewMenuItem: false,
@@ -7,5 +7,5 @@ export const FEATURE_FLAGS = {
 export const BUILD_INFO = {
   appName: 'Launey',
   appVersion: APP_VERSION,
-  lastUpdatedAt: '2026-08-01T22:59:47.134Z',
+  lastUpdatedAt: '2026-12-04T19:50:41.278Z',
 } as const

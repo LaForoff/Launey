@@ -126,8 +126,9 @@
 }
 
 .create-folder-tile.is-selected .create-folder-checkbox-dot {
-  border-color: var(--modal-primary-border);
-  background: var(--modal-primary-background);
+  color: #111;
+  border-color: rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.88);
   box-shadow:
     0 6px 14px rgba(6, 8, 14, 0.22),
     inset 0 1px 0 rgba(255, 255, 255, 0.72);
@@ -177,3 +178,7 @@ html[data-theme='light'] .create-folder-modal .create-folder-tile-title {
     padding: 14px;
   }
 }
+
+.create-folder-glass-prewarm { position: fixed; z-index: 29; left: 50%; top: 50%; max-width: calc(100vw - 28px); max-height: calc(100vh - 28px); transform: translate(-50%, -50%); border-radius: 24px; opacity: .001; pointer-events: none; -webkit-backdrop-filter: blur(100px); backdrop-filter: blur(100px); }
+.create-folder-glass-prewarm.is-visible { opacity: 1; }
+.modal-portal-layer .modal-backdrop .create-folder-modal { -webkit-backdrop-filter: none; backdrop-filter: none; }

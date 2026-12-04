@@ -300,7 +300,21 @@ export async function requestNativeUpdateCheck() {
     throw new Error('Native update check failed')
   }
 
-  return response.json() as Promise<{ ok: true }>
+  const payload = await response.json() as { ok: true, native?: boolean }
+
+  if (payload.native === false) {
+    openNativeUpdateCheck()
+  }
+
+  return payload
+}
+
+function openNativeUpdateCheck() {
+  const frame = document.createElement('iframe')
+  frame.hidden = true
+  frame.src = 'launey://check-for-updates'
+  document.body.appendChild(frame)
+  window.setTimeout(() => frame.remove(), 1_000)
 }
 
 export async function requestNativeUpdateStatus() {
@@ -310,10 +324,11 @@ export async function requestNativeUpdateStatus() {
     throw new Error('Native update status failed')
   }
 
-  const payload = (await response.json()) as { checking?: boolean | string }
+  const payload = (await response.json()) as { checking?: boolean | string; availableVersion?: string }
 
   return {
     checking: payload.checking === true || payload.checking === 'true',
+    availableVersion: typeof payload.availableVersion === 'string' ? payload.availableVersion : '',
   }
 }
 

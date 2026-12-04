@@ -8,6 +8,8 @@ import {
 export interface SyncMeta {
   lastExportAt: string | null
   lastImportAt: string | null
+  iCloudEnabled: boolean
+  lastICloudSyncAt: string | null
 }
 
 export type AppearanceTheme = 'system' | 'light' | 'dark'
@@ -17,8 +19,11 @@ export interface AppSettings {
   searchEngine: SearchEngineId
   backgroundBlur: number
   backgroundDim: number
+  dynamicBackground: boolean
   checkUpdatesOnOpen: boolean
   weatherLocation: string
+  timeZone: string
+  language: 'ru' | 'en'
   background: SpaceBackground
   syncMeta: SyncMeta
 }
@@ -28,12 +33,17 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   searchEngine: DEFAULT_SEARCH_ENGINE,
   backgroundBlur: 0,
   backgroundDim: 0,
+  dynamicBackground: true,
   checkUpdatesOnOpen: true,
-  weatherLocation: '',
+  weatherLocation: 'Москва, Россия',
+  timeZone: 'system',
+  language: 'ru',
   background: { type: 'default' },
   syncMeta: {
     lastExportAt: null,
     lastImportAt: null,
+    iCloudEnabled: false,
+    lastICloudSyncAt: null,
   },
 }
 
@@ -117,15 +127,20 @@ export function sanitizeAppSettings(
       ? payload.weatherLocation.trim()
       : DEFAULT_APP_SETTINGS.weatherLocation
   const normalizedWeatherLocation =
-    rawWeatherLocation.toLowerCase() === LEGACY_WEATHER_LOCATION.toLowerCase() ? '' : rawWeatherLocation
+    rawWeatherLocation.toLowerCase() === LEGACY_WEATHER_LOCATION.toLowerCase()
+      ? DEFAULT_APP_SETTINGS.weatherLocation
+      : rawWeatherLocation
 
   return {
     appearanceTheme: sanitizeAppearanceTheme(payload.appearanceTheme),
     searchEngine: sanitizeSearchEngine(payload.searchEngine),
     backgroundBlur: clampSetting(payload.backgroundBlur),
     backgroundDim: clampSetting(payload.backgroundDim),
+    dynamicBackground: payload.dynamicBackground !== false,
     checkUpdatesOnOpen: sanitizeCheckUpdatesOnOpen(payload.checkUpdatesOnOpen),
     weatherLocation: normalizedWeatherLocation,
+    timeZone: sanitizeTimeZone(payload.timeZone),
+    language: payload.language === 'en' ? 'en' as const : 'ru' as const,
     background: sanitizeBackground(payload.background),
     syncMeta: sanitizeSyncMeta(payload.syncMeta),
   }
@@ -198,6 +213,8 @@ function sanitizeSyncMeta(value: Partial<SyncMeta> | undefined): SyncMeta {
   return {
     lastExportAt: sanitizeIsoDate(value.lastExportAt),
     lastImportAt: sanitizeIsoDate(value.lastImportAt),
+    iCloudEnabled: value.iCloudEnabled === true,
+    lastICloudSyncAt: sanitizeIsoDate(value.lastICloudSyncAt),
   }
 }
 
@@ -208,4 +225,9 @@ function sanitizeIsoDate(value: string | null | undefined) {
 
   const parsed = new Date(value)
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString()
+}
+
+function sanitizeTimeZone(value: unknown): string {
+  if (typeof value !== 'string' || value === 'system') return 'system'
+  try { new Intl.DateTimeFormat('en', { timeZone: value }); return value } catch { return 'system' }
 }

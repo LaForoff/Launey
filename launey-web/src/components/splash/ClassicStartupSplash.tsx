@@ -4,7 +4,7 @@ import { extractBackgroundPalette } from '../../lib/backgroundPalette'
 import { loadAppSettingsFromLocalStorage } from '../../lib/settingsApi'
 import { DottedLogo } from '../ui/DottedLogo'
 import { FlowingGradientBackground } from '../widgets/FlowingGradientBackground'
-import './StartupSplash.css'
+import './ClassicStartupSplash.css'
 
 const SPLASH_DEBUG = true
 const PATH = [0, 3, 6, 7, 8] as const
@@ -22,7 +22,7 @@ interface StartupSplashProps {
   onFinish: () => void
 }
 
-export function StartupSplash({ appReady, onRevealStart, onFinish }: StartupSplashProps) {
+export function ClassicStartupSplash({ appReady, onRevealStart, onFinish }: StartupSplashProps) {
   const [startupBackground] = useState(() => loadAppSettingsFromLocalStorage()?.background ?? { type: 'default' as const })
   const [builtCount, setBuiltCount] = useState(0)
   const [logoRevealDone, setLogoRevealDone] = useState(false)
@@ -142,14 +142,4 @@ export function StartupSplash({ appReady, onRevealStart, onFinish }: StartupSpla
       </div>
     </div>
   )
-}
-
-export const startupSplashTiming = {
-  SPLASH_DEBUG,
-  DOT_STAGGER_MS,
-  DOT_REVEAL_DURATION_MS,
-  LOGO_HOLD_MS,
-  MIN_SPLASH_MS,
-  EXIT_DELAY_MS,
-  EXIT_DURATION_MS,
 }

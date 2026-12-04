@@ -1,17 +1,26 @@
+import { createAnyLogoService } from './anyLogoApi'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dirname, extname, resolve } from 'node:path'
 import type { Connect, Plugin } from 'vite'
 import type { IconCustomization, SpaceBackground } from '../src/types/space'
 
-const ICONS_PUBLIC_DIR = resolve(process.cwd(), 'public/user-icons')
-const ICON_CACHE_PUBLIC_DIR = resolve(process.cwd(), 'public/icon-cache')
+// The desktop app can attach to Vite during development. Both runtimes must
+// use exactly the same persistent cache; project/public is only a build asset
+// directory and is not the user's icon library.
+const LAUNEY_APPLICATION_SUPPORT_DIR = resolve(homedir(), 'Library/Application Support/Launey')
+const ICONS_PUBLIC_DIR = resolve(LAUNEY_APPLICATION_SUPPORT_DIR, 'user-icons')
+const ICON_CACHE_PUBLIC_DIR = resolve(LAUNEY_APPLICATION_SUPPORT_DIR, 'icon-cache')
+const BACKGROUNDS_PUBLIC_DIR = resolve(LAUNEY_APPLICATION_SUPPORT_DIR, 'user-backgrounds')
 const ARC_IMPORT_FILE = resolve(process.cwd(), 'import/launey-spaces-from-arc.json')
 const SETTINGS_DATA_DIR = resolve(process.cwd(), 'data')
 const SETTINGS_FILE = resolve(SETTINGS_DATA_DIR, 'settings.json')
+const ICLOUD_DRIVE_SYNC_FILE = resolve(SETTINGS_DATA_DIR, 'workspace.launeysync')
 const ICON_PATH_PREFIX = '/user-icons/'
 const ICON_CACHE_PATH_PREFIX = '/icon-cache/'
+const BACKGROUND_PATH_PREFIX = '/user-backgrounds/'
 const ALLOWED_EXTENSIONS = new Set([
   '.png',
   '.jpg',
@@ -23,16 +32,25 @@ const ALLOWED_EXTENSIONS = new Set([
   '.bmp',
   '.avif',
 ])
+const ALLOWED_BACKGROUND_EXTENSIONS = new Set([
+  ...ALLOWED_EXTENSIONS,
+  '.mp4',
+  '.webm',
+  '.mov',
+  '.m4v',
+])
 const APP_STORE_COUNTRIES = ['us', 'ru', 'gb', 'tr', 'de', 'fr', 'pl', 'kz'] as const
 const MIN_RELEVANCE_SCORE = 40
-const SITE_ICONS_CACHE_TTL_MS = 1000 * 60 * 30
 const DEFAULT_APP_SETTINGS = {
   appearanceTheme: 'system',
   searchEngine: 'google',
   backgroundBlur: 0,
   backgroundDim: 0,
+  dynamicBackground: true,
   checkUpdatesOnOpen: true,
-  weatherLocation: 'Russia, Moscow',
+  weatherLocation: 'Москва, Россия',
+  timeZone: 'system',
+  language: 'ru',
   background: { type: 'default' },
 } as const
 
@@ -76,20 +94,34 @@ type LauneyExportPayload = {
   activeSpaceId: string
   assets: {
     icons: Record<string, { mimeType: string; data: string }>
+    backgrounds?: Record<string, { mimeType: string; data: string }>
   }
   warnings?: string[]
 }
 
 export function iconApiPlugin(): Plugin {
+  const anyLogo = createAnyLogoService({ imageDir: ICON_CACHE_PUBLIC_DIR })
   const middleware: Connect.NextHandleFunction = (req, res, next) => {
+    if (anyLogo.handleAsset(req, res)) return
+    const brandPath = req.url?.split('?')[0]
+    if (brandPath === '/api/brand-search' || brandPath === '/api/brand-kit' || brandPath === '/api/brand-image') {
+      void anyLogo.handle(req, res)
+      return
+    }
+    if (req.method === 'GET' && servePersistentAsset(req, res)) {
+      return
+    }
+
     if (
       !req.url?.startsWith('/api/icons') &&
+      req.url !== '/api/backgrounds' &&
       req.url !== '/api/cache-icon' &&
       req.url !== '/api/arc-import-spaces' &&
       !req.url?.startsWith('/api/app-store-icon') &&
       !req.url?.startsWith('/api/site-icons') &&
       !req.url?.startsWith('/api/search-suggestions') &&
       !req.url?.startsWith('/api/settings') &&
+      !req.url?.startsWith('/api/icloud-drive/') &&
       req.url !== '/api/export' &&
       req.url !== '/api/import' &&
       req.url !== '/api/updates/check' &&
@@ -131,6 +163,21 @@ async function handleIconRequest(
 
       const iconPath = saveIconFile(buffer, fileNameHeader, contentType)
       sendJson(res, 200, { path: iconPath })
+      return
+    }
+
+    if (req.method === 'POST' && req.url === '/api/backgrounds') {
+      const buffer = await readRequestBody(req)
+      const fileNameHeader = getHeaderValue(req.headers['x-file-name'])
+      const contentType = getHeaderValue(req.headers['content-type'])
+
+      if (buffer.length === 0) {
+        sendJson(res, 400, { error: 'Empty file' })
+        return
+      }
+
+      const backgroundPath = saveBackgroundFile(buffer, fileNameHeader, contentType)
+      sendJson(res, 200, { path: backgroundPath })
       return
     }
 
@@ -185,8 +232,9 @@ async function handleIconRequest(
     }
 
     if (req.method === 'POST' && req.url === '/api/updates/check') {
-      console.log('[updates] native Sparkle check is only available in the macOS app')
-      sendJson(res, 200, { ok: true })
+      // The Vite dev server cannot call Sparkle. Tell the browser explicitly so
+      // it can dispatch the request to the running macOS app via its URL scheme.
+      sendJson(res, 200, { ok: true, native: false })
       return
     }
 
@@ -199,6 +247,46 @@ async function handleIconRequest(
       const settings = ensureSettingsFile()
       console.log('[settings] loaded from file')
       sendJson(res, 200, settings)
+      return
+    }
+
+    if (req.method === 'GET' && req.url === '/api/icloud-drive/status') {
+      sendJson(res, 200, makeDevICloudDriveStatus())
+      return
+    }
+
+    if (req.method === 'POST' && req.url === '/api/icloud-drive/select') {
+      sendJson(res, 200, { ...makeDevICloudDriveStatus(), enabled: true, message: 'Dev-папка подключена' })
+      return
+    }
+
+    if (req.method === 'POST' && req.url === '/api/icloud-drive/push') {
+      const rawBody = (await readRequestBody(req)).toString('utf8')
+      const parsedBody = rawBody ? parseExportRequest(rawBody) : null
+      if (!parsedBody) {
+        sendJson(res, 400, { error: 'Invalid sync payload' })
+        return
+      }
+      const file = await buildLauneyExport(parsedBody)
+      if (file.warnings?.some((warning) => warning.startsWith('Файл фона не найден:') || warning.startsWith('Не удалось прочитать фон:'))) {
+        sendJson(res, 422, { error: 'Не удалось сохранить обои в iCloud' })
+        return
+      }
+      mkdirSync(dirname(ICLOUD_DRIVE_SYNC_FILE), { recursive: true })
+      writeFileSync(ICLOUD_DRIVE_SYNC_FILE, `${JSON.stringify(file)}\n`)
+      sendJson(res, 200, makeDevICloudDriveStatus())
+      return
+    }
+
+    if (req.method === 'GET' && req.url === '/api/icloud-drive/pull') {
+      if (!existsSync(ICLOUD_DRIVE_SYNC_FILE)) {
+        sendJson(res, 404, { error: 'No iCloud Drive workspace' })
+        return
+      }
+      sendJson(res, 200, {
+        file: JSON.parse(readFileSync(ICLOUD_DRIVE_SYNC_FILE, 'utf8')),
+        updatedAt: statSync(ICLOUD_DRIVE_SYNC_FILE).mtime.toISOString(),
+      })
       return
     }
 
@@ -263,16 +351,12 @@ async function handleIconRequest(
     if (req.method === 'GET' && req.url?.startsWith('/api/site-icons')) {
       const requestUrl = new URL(req.url, 'http://localhost')
       const rawUrl = requestUrl.searchParams.get('url')?.trim() ?? ''
-
-      if (!rawUrl) {
-        sendJson(res, 200, { ok: false, error: 'Иконки не найдены' })
-        return
-      }
-
-      const payload = await findSiteIcons(rawUrl)
-      sendJson(res, 200, payload)
+      const title = requestUrl.searchParams.get('title')?.trim() ?? ''
+      const iconPayload = await findOfficialSiteIcons(rawUrl, title)
+      sendJson(res, 200, iconPayload)
       return
     }
+
 
     if (req.method === 'GET' && req.url?.startsWith('/api/search-suggestions')) {
       const requestUrl = new URL(req.url, 'http://localhost')
@@ -302,6 +386,11 @@ async function handleIconRequest(
   }
 }
 
+function makeDevICloudDriveStatus() {
+  const updatedAt = existsSync(ICLOUD_DRIVE_SYNC_FILE) ? statSync(ICLOUD_DRIVE_SYNC_FILE).mtime.toISOString() : null
+  return { enabled: existsSync(ICLOUD_DRIVE_SYNC_FILE), message: 'Dev-папка iCloud Drive', updatedAt, folderPath: dirname(ICLOUD_DRIVE_SYNC_FILE) }
+}
+
 interface AppStoreSearchResult {
   trackName?: string
   trackViewUrl?: string
@@ -312,40 +401,16 @@ interface AppStoreSearchResult {
   artworkUrl60?: string
 }
 
-interface SiteIconCandidate {
-  id: string
-  type: 'apple-touch-icon' | 'manifest' | 'og-image' | 'favicon' | 'google-favicon' | 'generated'
-  url: string
-  previewUrl: string
-  source: string
-  score: number
-}
-
-type SiteIconsPayload =
-  | {
-      ok: true
-      domain: string
-      candidates: SiteIconCandidate[]
-    }
-  | {
-      ok: false
-      error: string
-    }
-
-interface SiteIconsCacheEntry {
-  expiresAt: number
-  payload: SiteIconsPayload
-}
-
-const siteIconsCache = new Map<string, SiteIconsCacheEntry>()
-
 type AppSettingsPayload = {
   appearanceTheme: 'system' | 'light' | 'dark'
   searchEngine: 'google' | 'yandex' | 'duckduckgo' | 'bing'
   backgroundBlur: number
   backgroundDim: number
+  dynamicBackground: boolean
   checkUpdatesOnOpen: boolean
   weatherLocation: string
+  timeZone: string
+  language: 'ru' | 'en'
   background:
     | { type: 'default' }
     | { type: 'image-url'; value: string }
@@ -357,11 +422,25 @@ type AppSettingsPayload = {
 async function findAppStoreIcon(query: string, country?: string) {
   const countries = country ? [country] : [...APP_STORE_COUNTRIES]
 
-  for (const countryCode of countries) {
-    const payload = await findAppStoreIconsByCountry(query, countryCode)
+  const settledPayloads = await Promise.allSettled(
+    countries.map((countryCode) => findAppStoreIconsByCountry(query, countryCode)),
+  )
+  const results = settledPayloads.flatMap((result) =>
+    result.status === 'fulfilled' && result.value.ok ? result.value.results : [],
+  )
+  const uniqueResults = deduplicateAppStoreResults(results)
 
-    if (payload.ok) {
-      return payload
+  const first = uniqueResults[0]
+  if (first) {
+    return {
+      ok: true as const,
+      title: first.title,
+      appUrl: first.appUrl,
+      iconUrl: first.iconUrl,
+      country: first.country,
+      matchedName: first.matchedName,
+      score: first.score,
+      results: uniqueResults,
     }
   }
 
@@ -374,6 +453,7 @@ async function findAppStoreIcon(query: string, country?: string) {
 async function findAppStoreIconsByCountry(query: string, country: string) {
   const searchResponse = await fetch(
     `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&country=${country}&media=software&entity=software&limit=15`,
+    { signal: AbortSignal.timeout(8_000) },
   )
 
   if (!searchResponse.ok) {
@@ -407,11 +487,14 @@ async function findAppStoreIconsByCountry(query: string, country: string) {
       iconUrl,
       country,
       matchedName: candidate.trackName ?? '',
+      bundleId: candidate.bundleId ?? '',
       score: candidate.score,
     }
   })
 
-  const results = resolved.filter((value): value is NonNullable<typeof value> => Boolean(value))
+  const results = deduplicateAppStoreResults(
+    resolved.filter((value): value is NonNullable<typeof value> => Boolean(value)),
+  )
 
   if (results.length === 0) {
     return { ok: false as const, error: 'Иконка не найдена в App Store' }
@@ -429,9 +512,236 @@ async function findAppStoreIconsByCountry(query: string, country: string) {
   }
 }
 
+async function findOfficialSiteIcons(rawUrl: string, title: string) {
+  const pageUrl = await resolveOfficialSiteUrl(rawUrl, title)
+  const [siteCandidates, iconifyCandidates] = await Promise.all([
+    pageUrl ? findDeclaredSiteIcons(pageUrl.toString()) : Promise.resolve([]),
+    findIconifyBrandIcons(title, rawUrl),
+  ])
+  const candidates = [
+    // A declared icon belongs to the supplied site. Catalogue matches are only
+    // suggestions and must never outrank that direct evidence.
+    ...siteCandidates.map((candidate) => ({ ...candidate, score: candidate.score + 1_200 })),
+    ...iconifyCandidates,
+  ]
+  const results = candidates
+    .sort((left, right) => right.score - left.score)
+    .filter((candidate, index, list) => list.findIndex((item) => item.iconUrl === candidate.iconUrl) === index)
+    .slice(0, 5)
+
+  return {
+    ok: results.length > 0,
+    ...(results.length > 0 ? {} : { error: 'Не удалось найти качественные иконки' }),
+    results,
+  }
+}
+
+async function findDeclaredSiteIcons(pageUrl: string) {
+  try {
+    const response = await fetch(pageUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Safari/605.1.15' },
+      signal: AbortSignal.timeout(7000),
+    })
+    if (!response.ok) {
+      return []
+    }
+
+    const html = await response.text()
+    const siteTitle = getPageIconTitle(html, response.url)
+    const candidates: Array<{ iconUrl: string; score: number; title?: string }> = []
+    for (const match of html.matchAll(/<link\b[^>]*>/gi)) {
+      const tag = match[0]
+      const rel = readHtmlAttribute(tag, 'rel').toLowerCase()
+      const href = readHtmlAttribute(tag, 'href')
+      if (!href || !/(apple-touch-icon|manifest|(^|\s)icon(?:\s|$)|shortcut icon)/i.test(rel)) continue
+
+      const resolvedUrl = new URL(href, response.url).toString()
+      if (/manifest/i.test(rel) || /\.webmanifest(?:$|[?#])/i.test(resolvedUrl)) {
+        candidates.push(...await findManifestIcons(resolvedUrl))
+      } else {
+        const sizes = readHtmlAttribute(tag, 'sizes')
+        const largestSize = Math.max(...Array.from(sizes.matchAll(/(\d+)x(\d+)/g), (item) => Number(item[1])), 0)
+        const score = /apple-touch-icon/i.test(rel) ? 300 : /svg/i.test(resolvedUrl) ? 220 : largestSize >= 128 ? 180 : 60
+        if (score >= 100) candidates.push({ iconUrl: resolvedUrl, score, title: siteTitle })
+      }
+    }
+
+    return candidates
+      .sort((left, right) => right.score - left.score)
+      .filter((candidate, index, list) => list.findIndex((item) => item.iconUrl === candidate.iconUrl) === index)
+      .slice(0, 2)
+  } catch {
+    return []
+  }
+}
+
+async function findIconifyBrandIcons(title: string, rawUrl: string) {
+  const queries = getNetworkIconSearchQueries(title, rawUrl)
+  const iconNames = new Set<string>()
+
+  await Promise.all(queries.map(async (query) => {
+    try {
+      const response = await fetch(
+        `https://api.iconify.design/search?query=${encodeURIComponent(query)}&prefixes=simple-icons,logos,fa6-brands,skill-icons,devicon&limit=32`,
+        { signal: AbortSignal.timeout(5000) },
+      )
+      if (!response.ok) return
+      const payload = await response.json() as { icons?: string[] }
+      payload.icons?.forEach((name) => iconNames.add(name))
+    } catch {
+      // This is an additive source. Other providers remain useful if it is down.
+    }
+  }))
+
+  const normalizedQueries = queries.map(normalizeNetworkIconQuery).filter(Boolean)
+  return Array.from(iconNames)
+    .map((name) => ({
+      iconUrl: `https://api.iconify.design/${name}.svg`,
+      score: getIconifyBrandScore(name, normalizedQueries),
+      title: getIconifyIconTitle(name),
+    }))
+    .filter((candidate) => candidate.score >= 420)
+    .sort((left, right) => right.score - left.score)
+    .slice(0, 3)
+}
+
+function getPageIconTitle(html: string, pageUrl: string) {
+  const ogSiteName = /<meta\b[^>]*(?:property|name)=["']og:site_name["'][^>]*content=["']([^"']+)["']/i.exec(html)?.[1]
+    ?? /<meta\b[^>]*content=["']([^"']+)["'][^>]*(?:property|name)=["']og:site_name["']/i.exec(html)?.[1]
+  const documentTitle = /<title[^>]*>([^<]+)<\/title>/i.exec(html)?.[1]
+  return (ogSiteName ?? documentTitle ?? new URL(pageUrl).hostname.replace(/^www\./i, '')).trim()
+}
+
+function getIconifyIconTitle(name: string) {
+  return name.slice(name.indexOf(':') + 1)
+    .split(/[-_]+/)
+    .map((part) => part ? part[0].toUpperCase() + part.slice(1) : '')
+    .join(' ')
+}
+
+const NON_BRAND_NETWORK_TERMS = new Set([
+  'app', 'biz', 'com', 'edu', 'gov', 'info', 'io', 'me', 'mobi', 'mos',
+  'net', 'org', 'pro', 'ru', 'su', 'tv', 'uk', 'us', 'www',
+])
+
+function isUsefulNetworkTerm(value: string, minimumLength = 4) {
+  const normalized = normalizeNetworkIconQuery(value)
+  return normalized.length >= minimumLength && !NON_BRAND_NETWORK_TERMS.has(normalized)
+}
+
+function getNetworkIconSearchQueries(title: string, rawUrl: string) {
+  const hostname = toHttpUrl(rawUrl)?.hostname.replace(/^www\./i, '') ?? ''
+  const titleParts = title.trim().split(/[\s._\-/]+/u).filter((part) => isUsefulNetworkTerm(part))
+  const normalizedTitle = title.trim().replace(/[._\-/]+/g, ' ').replace(/\s+/g, ' ').trim()
+  const domainParts = hostname.split('.').filter((part) => isUsefulNetworkTerm(part))
+  return Array.from(new Set([
+    title.trim().length >= 3 ? title.trim() : '',
+    normalizedTitle.length >= 3 ? normalizedTitle : '',
+    titleParts.slice(0, 2).join(' '),
+    ...titleParts,
+    ...domainParts,
+  ].filter(Boolean))).slice(0, 6)
+}
+
+function getIconifyBrandScore(name: string, normalizedQueries: string[]) {
+  const iconName = normalizeNetworkIconQuery(name.slice(name.indexOf(':') + 1))
+  const queryScore = Math.max(0, ...normalizedQueries.map((query) => {
+    if (iconName === query) return 1000
+    // A three-character abbreviation (for example «ВШЭ») is too ambiguous for
+    // substring search. Keep exact brand matches, reject fuzzy catalogue noise.
+    if (query.length < 4) return 0
+    if (iconName.startsWith(query) || query.startsWith(iconName)) return 820
+    if (iconName.includes(query) || query.includes(iconName)) return 650
+    return 0
+  }))
+  const collectionBonus = name.startsWith('logos:') ? 80 : name.startsWith('simple-icons:') ? 60 : 0
+  return queryScore + collectionBonus
+}
+
+function normalizeNetworkIconQuery(value: string) {
+  return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+}
+
+async function resolveOfficialSiteUrl(rawUrl: string, title: string) {
+  const suppliedUrl = toHttpUrl(rawUrl)
+  if (suppliedUrl) return suppliedUrl
+  if (!title) return undefined
+
+  try {
+    const response = await fetch(`https://api.duckduckgo.com/?q=${encodeURIComponent(`${title} official site`)}&format=json&no_html=1`, {
+      signal: AbortSignal.timeout(5000),
+    })
+    const payload = await response.json() as { AbstractURL?: string }
+    return toHttpUrl(payload.AbstractURL ?? '')
+  } catch {
+    return undefined
+  }
+}
+
+async function findManifestIcons(manifestUrl: string) {
+  try {
+    const response = await fetch(manifestUrl, { signal: AbortSignal.timeout(5000) })
+    if (!response.ok) return []
+    const manifest = await response.json() as { icons?: Array<{ src?: string; sizes?: string; type?: string }> }
+    return (manifest.icons ?? []).flatMap((icon) => {
+      if (!icon.src) return []
+      const largestSize = Math.max(...Array.from((icon.sizes ?? '').matchAll(/(\d+)x(\d+)/g), (item) => Number(item[1])), 0)
+      if (largestSize && largestSize < 96) return []
+      return [{ iconUrl: new URL(icon.src, response.url).toString(), score: largestSize >= 192 ? 260 : 170 }]
+    })
+  } catch {
+    return []
+  }
+}
+
+function readHtmlAttribute(tag: string, name: string) {
+  const match = new RegExp(`\\b${name}\\s*=\\s*["']([^"']+)["']`, 'i').exec(tag)
+  return match?.[1] ?? ''
+}
+
+function toHttpUrl(value: string) {
+  try {
+    const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`)
+    return /^https?:$/.test(url.protocol) ? url : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function getAppStoreArtworkUrl(app: AppStoreSearchResult) {
   const artworkUrl = app.artworkUrl512 ?? app.artworkUrl100 ?? app.artworkUrl60
   return artworkUrl ? normalizeMzstaticIconSize(artworkUrl) : null
+}
+
+function deduplicateAppStoreResults<T extends { bundleId: string; appUrl: string; iconUrl: string; score: number }>(results: T[]) {
+  const seenArtwork = new Set<string>()
+  const seenApps = new Set<string>()
+
+  return results
+    .sort((left, right) => right.score - left.score)
+    .filter((result) => {
+      const appKey = getAppStoreProductKey(result.bundleId) || result.appUrl
+      const artworkKey = getAppStoreArtworkKey(result.iconUrl)
+      if ((appKey && seenApps.has(appKey)) || seenArtwork.has(artworkKey)) return false
+      if (appKey) seenApps.add(appKey)
+      seenArtwork.add(artworkKey)
+      return true
+    })
+}
+
+function getAppStoreArtworkKey(iconUrl: string) {
+  try {
+    const url = new URL(iconUrl)
+    return url.pathname
+      .replace(/\/(?:100|120|180|400|512)x(?:100|120|180|400|512)bb(?:-\d+)?(?=\.)/i, '/artwork')
+      .replace(/\.(?:webp|png|jpe?g)$/i, '')
+  } catch {
+    return iconUrl
+  }
+}
+
+function getAppStoreProductKey(bundleId: string) {
+  return bundleId.trim().replace(/[A-Z]{2}$/, '')
 }
 
 function getRelevanceScore(query: string, app: AppStoreSearchResult) {
@@ -502,398 +812,6 @@ function normalizeMzstaticIconSize(url: string | null) {
   return url.replace(/\/(?:100|120|180|512)x(?:100|120|180|512)bb(?:-\d+)?(?=\.)/i, '/400x400bb-75')
 }
 
-async function findSiteIcons(rawUrl: string): Promise<SiteIconsPayload> {
-  const pageUrl = normalizeSiteUrl(rawUrl)
-  const cached = siteIconsCache.get(pageUrl)
-  const now = Date.now()
-
-  if (cached && cached.expiresAt > now) {
-    return cached.payload
-  }
-
-  try {
-    const pageResponse = await fetch(pageUrl, {
-      redirect: 'follow',
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
-      },
-    })
-
-    if (!pageResponse.ok) {
-      return buildFallbackSiteIconsPayload(pageUrl)
-    }
-
-    const resolvedPageUrl = pageResponse.url || pageUrl
-    const pageOrigin = new URL(resolvedPageUrl).origin
-    const html = await pageResponse.text()
-    const candidates = new Map<string, SiteIconCandidate>()
-
-    collectHtmlLinkCandidates(html, resolvedPageUrl, candidates)
-    collectMetaCandidates(html, resolvedPageUrl, candidates)
-    await collectManifestCandidates(html, resolvedPageUrl, candidates)
-    collectFallbackCandidates(resolvedPageUrl, pageOrigin, candidates)
-    collectGeneratedCandidates(candidates)
-
-    const sorted = [...candidates.values()].sort((a, b) => b.score - a.score)
-
-    if (sorted.length === 0) {
-      return buildFallbackSiteIconsPayload(resolvedPageUrl)
-    }
-
-    const successPayload = {
-      ok: true as const,
-      domain: new URL(resolvedPageUrl).hostname,
-      candidates: sorted,
-    }
-    siteIconsCache.set(pageUrl, { expiresAt: now + SITE_ICONS_CACHE_TTL_MS, payload: successPayload })
-    return successPayload
-  } catch {
-    return buildFallbackSiteIconsPayload(pageUrl)
-  }
-}
-
-function buildFallbackSiteIconsPayload(pageUrl: string): SiteIconsPayload {
-  try {
-    const pageOrigin = new URL(pageUrl).origin
-    const candidates = new Map<string, SiteIconCandidate>()
-    collectFallbackCandidates(pageUrl, pageOrigin, candidates)
-    collectGeneratedCandidates(candidates)
-    const sorted = [...candidates.values()].sort((a, b) => b.score - a.score)
-
-    if (sorted.length === 0) {
-      return { ok: false, error: 'Иконки не найдены' }
-    }
-
-    return {
-      ok: true,
-      domain: new URL(pageUrl).hostname,
-      candidates: sorted,
-    }
-  } catch {
-    return { ok: false, error: 'Иконки не найдены' }
-  }
-}
-
-function normalizeSiteUrl(rawUrl: string) {
-  const value = rawUrl.trim()
-  const prefixed = /^https?:\/\//i.test(value) ? value : `https://${value}`
-  return new URL(prefixed).toString()
-}
-
-function collectHtmlLinkCandidates(
-  html: string,
-  pageUrl: string,
-  candidates: Map<string, SiteIconCandidate>,
-) {
-  for (const tagMatch of html.matchAll(/<link\b[^>]*>/gi)) {
-    const tag = tagMatch[0]
-    const rel = readHtmlAttribute(tag, 'rel')?.toLowerCase() ?? ''
-    const href = readHtmlAttribute(tag, 'href')
-
-    if (!href) {
-      continue
-    }
-
-    const normalizedRel = rel.replace(/\s+/g, ' ').trim()
-    const absUrl = toAbsoluteUrl(href, pageUrl)
-
-    if (!absUrl) {
-      continue
-    }
-
-    if (normalizedRel.includes('apple-touch-icon-precomposed') || normalizedRel.includes('apple-touch-icon')) {
-      upsertSiteCandidate(candidates, {
-        type: 'apple-touch-icon',
-        url: absUrl,
-        previewUrl: absUrl,
-        source: 'Apple Touch Icon',
-        score: 96 + scoreFromDeclaredSizes(readHtmlAttribute(tag, 'sizes')),
-      })
-      continue
-    }
-
-    if (
-      normalizedRel.includes('shortcut icon') ||
-      normalizedRel === 'icon' ||
-      normalizedRel.includes(' icon') ||
-      normalizedRel.includes('mask-icon')
-    ) {
-      upsertSiteCandidate(candidates, {
-        type: 'favicon',
-        url: absUrl,
-        previewUrl: absUrl,
-        source: normalizedRel.includes('mask-icon') ? 'Mask Icon' : 'Favicon',
-        score: 38 + scoreFromDeclaredSizes(readHtmlAttribute(tag, 'sizes')),
-      })
-    }
-  }
-}
-
-function collectMetaCandidates(
-  html: string,
-  pageUrl: string,
-  candidates: Map<string, SiteIconCandidate>,
-) {
-  for (const tagMatch of html.matchAll(/<meta\b[^>]*>/gi)) {
-    const tag = tagMatch[0]
-    const property = readHtmlAttribute(tag, 'property')?.toLowerCase()
-    const name = readHtmlAttribute(tag, 'name')?.toLowerCase()
-    const content = readHtmlAttribute(tag, 'content')
-
-    if (!content) {
-      continue
-    }
-
-    if (property !== 'og:image' && name !== 'twitter:image') {
-      continue
-    }
-
-    const absUrl = toAbsoluteUrl(content, pageUrl)
-
-    if (!absUrl) {
-      continue
-    }
-
-    upsertSiteCandidate(candidates, {
-      type: 'og-image',
-      url: absUrl,
-      previewUrl: absUrl,
-      source: property === 'og:image' ? 'Open Graph' : 'Twitter',
-      score: 64 + scoreFromUrlSize(absUrl),
-    })
-  }
-}
-
-async function collectManifestCandidates(
-  html: string,
-  pageUrl: string,
-  candidates: Map<string, SiteIconCandidate>,
-) {
-  const manifestUrl = findManifestUrl(html, pageUrl)
-
-  if (!manifestUrl) {
-    return
-  }
-
-  try {
-    const response = await fetch(manifestUrl, { redirect: 'follow' })
-
-    if (!response.ok) {
-      return
-    }
-
-    const payload = (await response.json()) as {
-      icons?: Array<{ src?: string; sizes?: string; type?: string }>
-    }
-
-    for (const icon of payload.icons ?? []) {
-      if (!icon.src) {
-        continue
-      }
-
-      const absUrl = toAbsoluteUrl(icon.src, manifestUrl)
-
-      if (!absUrl) {
-        continue
-      }
-
-      const sizeScore = scoreFromDeclaredSizes(icon.sizes)
-      const mimeBonus = icon.type?.includes('svg') ? 4 : icon.type?.includes('png') ? 8 : 0
-
-      upsertSiteCandidate(candidates, {
-        type: 'manifest',
-        url: absUrl,
-        previewUrl: absUrl,
-        source: 'Manifest Icon',
-        score: 84 + sizeScore + mimeBonus + scoreFromUrlSize(absUrl),
-      })
-    }
-  } catch {
-    // ignore
-  }
-}
-
-function findManifestUrl(html: string, pageUrl: string) {
-  for (const tagMatch of html.matchAll(/<link\b[^>]*>/gi)) {
-    const tag = tagMatch[0]
-    const rel = readHtmlAttribute(tag, 'rel')?.toLowerCase() ?? ''
-    const href = readHtmlAttribute(tag, 'href')
-
-    if (!href || !rel.includes('manifest')) {
-      continue
-    }
-
-    return toAbsoluteUrl(href, pageUrl)
-  }
-
-  return null
-}
-
-function collectFallbackCandidates(
-  pageUrl: string,
-  pageOrigin: string,
-  candidates: Map<string, SiteIconCandidate>,
-) {
-  const domain = new URL(pageUrl).hostname
-  const faviconUrl = `${pageOrigin}/favicon.ico`
-  const googleUrl = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=256`
-
-  upsertSiteCandidate(candidates, {
-    type: 'favicon',
-    url: faviconUrl,
-    previewUrl: faviconUrl,
-    source: 'Favicon fallback',
-    score: 25,
-  })
-
-  upsertSiteCandidate(candidates, {
-    type: 'google-favicon',
-    url: googleUrl,
-    previewUrl: googleUrl,
-    source: 'Google Favicon',
-    score: 18,
-  })
-}
-
-function collectGeneratedCandidates(candidates: Map<string, SiteIconCandidate>) {
-  const baseCandidates = [...candidates.values()]
-    .filter((candidate) => candidate.type !== 'google-favicon')
-    .slice(0, 6)
-
-  for (const candidate of baseCandidates) {
-    const generated = buildGeneratedIconDataUrl(candidate.url)
-    if (!generated) {
-      continue
-    }
-
-    upsertSiteCandidate(candidates, {
-      type: 'generated',
-      url: generated,
-      previewUrl: generated,
-      source: `Generated from ${candidate.source}`,
-      score: candidate.score + 2,
-    })
-  }
-}
-
-function buildGeneratedIconDataUrl(sourceUrl: string) {
-  const escaped = sourceUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3A3D48"/><stop offset="1" stop-color="#2C303A"/></linearGradient></defs><rect width="512" height="512" rx="136" fill="url(#g)"/><image href="${escaped}" x="102" y="102" width="308" height="308" preserveAspectRatio="xMidYMid meet"/></svg>`
-
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
-}
-
-function readHtmlAttribute(tag: string, attribute: string) {
-  const regex = new RegExp(`${attribute}\\s*=\\s*["']([^"']+)["']`, 'i')
-  const match = tag.match(regex)
-  return match?.[1]?.trim()
-}
-
-function toAbsoluteUrl(value: string, baseUrl: string) {
-  try {
-    return new URL(value, baseUrl).toString()
-  } catch {
-    return null
-  }
-}
-
-function scoreFromDeclaredSizes(sizesValue: string | undefined) {
-  if (!sizesValue) {
-    return 0
-  }
-
-  let score = 0
-
-  for (const token of sizesValue.split(/\s+/)) {
-    const sizeMatch = token.toLowerCase().match(/(\d{2,4})x(\d{2,4})/)
-    if (!sizeMatch) {
-      continue
-    }
-
-    const width = Number(sizeMatch[1])
-    const height = Number(sizeMatch[2])
-    const minSide = Math.min(width, height)
-    const ratio = Math.max(width, height) / Math.max(1, minSide)
-
-    if (minSide >= 512) {
-      score += 16
-    } else if (minSide >= 192) {
-      score += 12
-    } else if (minSide >= 180) {
-      score += 9
-    } else if (minSide >= 96) {
-      score += 4
-    }
-
-    if (ratio <= 1.2) {
-      score += 4
-    }
-  }
-
-  return score
-}
-
-function scoreFromUrlSize(url: string) {
-  const lower = url.toLowerCase()
-  const match = lower.match(/(\d{2,4})[x_](\d{2,4})/)
-
-  if (!match) {
-    return lower.endsWith('.svg') ? 6 : 0
-  }
-
-  const width = Number(match[1])
-  const height = Number(match[2])
-  const minSide = Math.min(width, height)
-  const ratio = Math.max(width, height) / Math.max(1, minSide)
-  let score = 0
-
-  if (minSide >= 512) {
-    score += 16
-  } else if (minSide >= 192) {
-    score += 11
-  } else if (minSide >= 180) {
-    score += 8
-  } else if (minSide >= 96) {
-    score += 3
-  }
-
-  if (ratio <= 1.2) {
-    score += 4
-  }
-
-  return score
-}
-
-function upsertSiteCandidate(
-  candidates: Map<string, SiteIconCandidate>,
-  candidate: Omit<SiteIconCandidate, 'id'>,
-) {
-  const current = candidates.get(candidate.previewUrl)
-
-  if (current && current.score >= candidate.score) {
-    return
-  }
-
-  const id = candidate.previewUrl.startsWith('data:image/')
-    ? `generated-${randomUUID()}`
-    : `${candidate.type}-${hashString(candidate.previewUrl)}`
-
-  candidates.set(candidate.previewUrl, {
-    ...candidate,
-    id,
-  })
-}
-
-function hashString(value: string) {
-  let hash = 0
-  for (let index = 0; index < value.length; index += 1) {
-    hash = (hash << 5) - hash + value.charCodeAt(index)
-    hash |= 0
-  }
-  return Math.abs(hash).toString(36)
-}
-
 function saveIconFile(buffer: Buffer, fileNameHeader: string | undefined, contentType: string | undefined) {
   mkdirSync(ICONS_PUBLIC_DIR, { recursive: true })
 
@@ -904,6 +822,18 @@ function saveIconFile(buffer: Buffer, fileNameHeader: string | undefined, conten
   writeFileSync(filePath, buffer)
 
   return `${ICON_PATH_PREFIX}${fileName}`
+}
+
+function saveBackgroundFile(buffer: Buffer, fileNameHeader: string | undefined, contentType: string | undefined) {
+  mkdirSync(BACKGROUNDS_PUBLIC_DIR, { recursive: true })
+
+  const extension = resolveBackgroundExtension(fileNameHeader, contentType)
+  const fileName = `background-${randomUUID()}${extension}`
+  const filePath = resolve(BACKGROUNDS_PUBLIC_DIR, fileName)
+
+  writeFileSync(filePath, buffer)
+
+  return `${BACKGROUND_PATH_PREFIX}${fileName}`
 }
 
 function resolveExtension(fileNameHeader: string | undefined, contentType: string | undefined) {
@@ -921,6 +851,17 @@ function resolveExtension(fileNameHeader: string | undefined, contentType: strin
   }
 
   return '.png'
+}
+
+function resolveBackgroundExtension(fileNameHeader: string | undefined, contentType: string | undefined) {
+  const decodedName = fileNameHeader ? decodeURIComponent(fileNameHeader) : ''
+  const fileExtension = extname(decodedName).toLowerCase()
+
+  if (ALLOWED_BACKGROUND_EXTENSIONS.has(fileExtension)) {
+    return fileExtension
+  }
+
+  return getExtensionByContentType(contentType) ?? '.png'
 }
 
 function getExtensionByContentType(contentType: string | undefined) {
@@ -942,6 +883,12 @@ function getExtensionByContentType(contentType: string | undefined) {
       return '.bmp'
     case 'image/avif':
       return '.avif'
+    case 'video/mp4':
+      return '.mp4'
+    case 'video/webm':
+      return '.webm'
+    case 'video/quicktime':
+      return '.mov'
     default:
       return null
   }
@@ -1044,6 +991,7 @@ async function cacheRemoteIconFile(iconUrl: string) {
 
   const response = await fetch(iconUrl, {
     redirect: 'follow',
+    signal: AbortSignal.timeout(8_000),
     headers: {
       'User-Agent':
         'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
@@ -1086,6 +1034,25 @@ async function buildLauneyExport(payload: {
   const normalizedSpaces = await normalizeSpacesIconsForExport(spaces, warnings)
   const icons = collectExportIcons(normalizedSpaces)
   const iconAssets = await readIconsAsBase64(icons, warnings)
+  const backgroundPaths = new Set<string>()
+  for (const background of [settings.background, ...normalizedSpaces.map((space) => space.background)]) {
+    if (background && 'value' in background && typeof background.value === 'string' && background.value.startsWith(BACKGROUND_PATH_PREFIX)) {
+      backgroundPaths.add(background.value)
+    }
+  }
+  const backgroundAssets: Record<string, { mimeType: string; data: string }> = {}
+  for (const path of backgroundPaths) {
+    const localPath = toBackgroundFsPath(path)
+    if (!localPath || !existsSync(localPath)) {
+      warnings.push(`Файл фона не найден: ${path}`)
+      continue
+    }
+    try {
+      backgroundAssets[path] = { mimeType: getMimeTypeFromExtension(extname(localPath).toLowerCase()), data: readFileSync(localPath).toString('base64') }
+    } catch {
+      warnings.push(`Не удалось прочитать фон: ${path}`)
+    }
+  }
 
   return {
     version: LAUNEY_EXPORT_VERSION,
@@ -1096,6 +1063,7 @@ async function buildLauneyExport(payload: {
     activeSpaceId,
     assets: {
       icons: iconAssets,
+      backgrounds: backgroundAssets,
     },
     warnings: warnings.length > 0 ? warnings : undefined,
   }
@@ -1104,6 +1072,14 @@ async function buildLauneyExport(payload: {
 async function applyLauneyImport(filePayload: unknown) {
   const parsed = validateLauneyImport(filePayload)
   const restoredIcons = await restoreIconAssets(parsed.assets?.icons ?? {})
+  let restoredBackgrounds = 0
+  for (const [path, asset] of Object.entries(parsed.assets?.backgrounds ?? {})) {
+    const target = toBackgroundFsPath(path)
+    if (!target || typeof asset?.data !== 'string') throw new Error('Invalid background asset')
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, Buffer.from(asset.data, 'base64'))
+    restoredBackgrounds += 1
+  }
   const settings = sanitizeSettingsPayload(parsed.settings)
   writeSettingsFile(settings)
 
@@ -1113,6 +1089,7 @@ async function applyLauneyImport(filePayload: unknown) {
     activeSpaceId: parsed.activeSpaceId,
     settings,
     restoredIcons,
+    restoredBackgrounds,
     warnings: parsed.warnings ?? [],
   }
 }
@@ -1148,6 +1125,7 @@ function validateLauneyImport(value: unknown): LauneyExportPayload {
         : sanitizeExportSpaces(payload.spaces)[0]?.id ?? 'main',
     assets: {
       icons: payload.assets?.icons ?? {},
+      backgrounds: payload.assets?.backgrounds ?? {},
     },
     warnings: Array.isArray(payload.warnings) ? payload.warnings.filter((entry): entry is string => typeof entry === 'string') : [],
   }
@@ -1259,14 +1237,17 @@ function sanitizeIconCustomization(value: unknown): IconCustomization | undefine
   }
 
   return {
-    version: 2,
-    scale: payload.version === 2 ? Math.min(120, Math.max(50, payload.scale)) : 100,
+    // Keep both the legacy v2 and current v3 scale values.  The native
+    // importer uses the same rule, so export/import behaves identically in
+    // development and in the packaged app.
+    version: 3,
+    scale: payload.version === 2 || payload.version === 3 ? Math.min(120, Math.max(50, payload.scale)) : 100,
     hasBackground: payload.hasBackground,
     backgroundColor: /^#[0-9a-fA-F]{6}$/.test(payload.backgroundColor) ? payload.backgroundColor : '#00FFF4',
-    volumeAlpha: clampNumber(payload.volumeAlpha, 0, 100, 40),
+    volumeAlpha: clampNumber(payload.volumeAlpha, 0, 100, 30),
     volumePlacement: payload.volumePlacement === 'below' || payload.volumePlacement === 'above' ? payload.volumePlacement : 'above',
-    edgeAlpha: clampNumber(payload.edgeAlpha, 0, 100, 100),
-    edgeThickness: clampDecimal(payload.edgeThickness, 0, 3, 2, 1),
+    edgeAlpha: clampNumber(payload.edgeAlpha, 0, 100, 50),
+    edgeThickness: clampDecimal(payload.edgeThickness, 0, 3, 1.5, 1),
   }
 }
 
@@ -1429,6 +1410,54 @@ function toIconFsPath(iconPath: string) {
   return null
 }
 
+function toBackgroundFsPath(backgroundPath: string) {
+  if (!backgroundPath.startsWith(BACKGROUND_PATH_PREFIX)) {
+    return null
+  }
+
+  const fileName = backgroundPath.slice(BACKGROUND_PATH_PREFIX.length)
+  if (!fileName || fileName.includes('..')) {
+    return null
+  }
+
+  return resolve(BACKGROUNDS_PUBLIC_DIR, fileName)
+}
+
+function servePersistentAsset(req: IncomingMessage, res: ServerResponse) {
+  const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
+  const filePath = toIconFsPath(pathname) ?? toBackgroundFsPath(pathname)
+
+  if (!filePath) {
+    return false
+  }
+
+  try {
+    if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+      res.statusCode = 404
+      res.end('Not Found')
+      return true
+    }
+
+    const extension = extname(filePath).toLowerCase()
+    if (!ALLOWED_BACKGROUND_EXTENSIONS.has(extension)) {
+      res.statusCode = 415
+      res.end('Unsupported Media Type')
+      return true
+    }
+
+    res.writeHead(200, {
+      'Content-Type': getMimeTypeFromExtension(extension),
+      'Cache-Control': 'no-cache',
+    })
+    res.end(readFileSync(filePath))
+  } catch {
+    res.statusCode = 500
+    res.end('Failed to read asset')
+  }
+
+  return true
+}
+
 function getMimeTypeFromExtension(extension: string) {
   switch (extension) {
     case '.webp':
@@ -1448,6 +1477,14 @@ function getMimeTypeFromExtension(extension: string) {
       return 'image/bmp'
     case '.avif':
       return 'image/avif'
+    case '.mp4':
+      return 'video/mp4'
+    case '.webm':
+      return 'video/webm'
+    case '.mov':
+      return 'video/quicktime'
+    case '.m4v':
+      return 'video/x-m4v'
     default:
       return 'application/octet-stream'
   }
@@ -1514,8 +1551,11 @@ function sanitizeSettingsPayload(payload: Partial<AppSettingsPayload>): AppSetti
     searchEngine: normalizeSearchEngine(payload.searchEngine),
     backgroundBlur: normalizeSettingNumber(payload.backgroundBlur),
     backgroundDim: normalizeSettingNumber(payload.backgroundDim),
+    dynamicBackground: typeof payload.dynamicBackground === 'boolean' ? payload.dynamicBackground : DEFAULT_APP_SETTINGS.dynamicBackground,
     checkUpdatesOnOpen: normalizeCheckUpdatesOnOpen(payload.checkUpdatesOnOpen),
     weatherLocation: payload.weatherLocation.trim() || DEFAULT_APP_SETTINGS.weatherLocation,
+    timeZone: normalizeTimeZone(payload.timeZone),
+    language: payload.language === 'en' ? 'en' : 'ru',
     background: normalizeBackground(payload.background),
   }
 }
@@ -1642,4 +1682,9 @@ function buildSearchSuggestionsUrl(engine: string, query: string) {
     default:
       return `https://suggestqueries.google.com/complete/search?client=firefox&q=${encodedQuery}`
   }
+}
+
+function normalizeTimeZone(value: unknown): string {
+  if (typeof value !== 'string' || value === 'system') return 'system'
+  try { new Intl.DateTimeFormat('en', { timeZone: value }); return value } catch { return 'system' }
 }

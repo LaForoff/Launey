@@ -7,11 +7,13 @@ import './Header.css'
 
 interface HeaderProps {
   weatherLocation: string
+  timeZone: string
+  language: 'ru' | 'en'
 }
 
-export function Header({ weatherLocation }: HeaderProps) {
-  const { date, time } = useClock()
-  const { temperatureText, weatherIconKind } = useWeather(weatherLocation)
+export function Header({ weatherLocation, timeZone, language }: HeaderProps) {
+  const { date, time } = useClock(timeZone, language)
+  const { temperatureText, weatherIconKind, isInitialLoading } = useWeather(weatherLocation)
   const cityName = (weatherLocation.split(',')[0] ?? '').trim() || 'Город'
   const iconSize = 18
 
@@ -41,6 +43,7 @@ export function Header({ weatherLocation }: HeaderProps) {
         temperatureText={temperatureText}
         weatherIcon={weatherIcon}
         weatherIconKind={weatherIconKind}
+        isLoading={isInitialLoading}
       />
     </header>
   )
@@ -71,82 +74,37 @@ function AnimatedTime({ value }: AnimatedTimeProps) {
   return (
     <p className="header-time" aria-label={value}>
       <span className="time-hours" aria-hidden="true">
-        {shouldReduceMotion ? (
-          <span className="header-time-group">{hoursPart}</span>
-        ) : (
-          <AnimatePresence initial={false} mode="popLayout">
-            <motion.span
-              key={hoursPart}
-              className="header-time-group"
-              initial={{
-                opacity: 0,
-                y: '30%',
-                scale: 0.94,
-                filter: 'blur(14px)',
-              }}
-              animate={{
-                opacity: 1,
-                y: '0%',
-                scale: 1,
-                filter: 'blur(0px)',
-              }}
-              exit={{
-                opacity: 0,
-                y: '-30%',
-                scale: 1.04,
-                filter: 'blur(14px)',
-              }}
-              transition={{
-                duration: 0.46,
-                ease: [0.22, 1, 0.36, 1],
-              }}
-            >
-              {hoursPart}
-            </motion.span>
-          </AnimatePresence>
-        )}
+        {Array.from(hoursPart, (digit, index) => <AnimatedTimeDigit key={index} value={digit} reduceMotion={shouldReduceMotion} />)}
       </span>
       <span
         className={isSeparatorVisible ? 'time-separator header-time-colon' : 'time-separator header-time-colon is-hidden'}
         aria-hidden="true"
       />
       <span className="time-minutes" aria-hidden="true">
-        {shouldReduceMotion ? (
-          <span className="header-time-group">{minutesPart}</span>
-        ) : (
-          <AnimatePresence initial={false} mode="popLayout">
-            <motion.span
-              key={minutesPart}
-              className="header-time-group"
-              initial={{
-                opacity: 0,
-                y: '30%',
-                scale: 0.94,
-                filter: 'blur(14px)',
-              }}
-              animate={{
-                opacity: 1,
-                y: '0%',
-                scale: 1,
-                filter: 'blur(0px)',
-              }}
-              exit={{
-                opacity: 0,
-                y: '-30%',
-                scale: 1.04,
-                filter: 'blur(14px)',
-              }}
-              transition={{
-                duration: 0.46,
-                ease: [0.22, 1, 0.36, 1],
-              }}
-            >
-              {minutesPart}
-            </motion.span>
-          </AnimatePresence>
-        )}
+        {Array.from(minutesPart, (digit, index) => <AnimatedTimeDigit key={index} value={digit} reduceMotion={shouldReduceMotion} />)}
       </span>
     </p>
+  )
+}
+
+function AnimatedTimeDigit({ value, reduceMotion }: { value: string; reduceMotion: boolean }) {
+  return (
+    <span className="header-time-digit">
+      {reduceMotion ? value : (
+        <AnimatePresence initial={false}>
+          <motion.span
+            key={value}
+            className="header-time-digit-value"
+            initial={{ opacity: 0, y: '30%', scale: 0.94, filter: 'blur(14px)' }}
+            animate={{ opacity: 1, y: '0%', scale: 1, filter: 'blur(0px)' }}
+            exit={{ opacity: 0, y: '-30%', scale: 1.04, filter: 'blur(14px)' }}
+            transition={{ duration: 0.46, ease: [0.22, 1, 0.36, 1] }}
+          >
+            {value}
+          </motion.span>
+        </AnimatePresence>
+      )}
+    </span>
   )
 }
 
@@ -185,11 +143,20 @@ interface AnimatedWeatherProps {
   temperatureText: string
   weatherIcon: ReactElement
   weatherIconKind: string
+  isLoading: boolean
 }
 
-function AnimatedWeather({ cityName, temperatureText, weatherIcon, weatherIconKind }: AnimatedWeatherProps) {
+function AnimatedWeather({ cityName, temperatureText, weatherIcon, weatherIconKind, isLoading }: AnimatedWeatherProps) {
   const shouldReduceMotion = Boolean(useReducedMotion())
   const weatherKey = `${cityName}|${temperatureText}|${weatherIconKind}`
+
+  if (isLoading) {
+    return (
+      <div className="weather is-loading" aria-label="Погода загружается" aria-busy="true">
+        <span className="weather-skeleton" aria-hidden="true" />
+      </div>
+    )
+  }
 
   if (shouldReduceMotion) {
     return (

@@ -39,6 +39,7 @@ export interface LauneyExportFile {
   activeSpaceId: string
   assets: {
     icons: Record<string, { mimeType: string; data: string }>
+    backgrounds?: Record<string, { mimeType: string; data: string }>
   }
   warnings?: string[]
 }

@@ -12,8 +12,8 @@
   place-items: center;
   padding: 24px;
   background: transparent;
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   filter: none;
   pointer-events: auto;
 }
@@ -43,7 +43,7 @@
   position: absolute;
   inset: 0;
   z-index: 0;
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(0, 0, 0, 0.16);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   filter: none;
@@ -69,6 +69,7 @@
 
 .modal-surface,
 .add-url-modal,
+.add-link-flow,
 .settings-window,
 .folder-modal {
   --modal-surface-background: rgba(15, 15, 15, 0.9);
@@ -123,6 +124,7 @@
 
 .modal-surface::before,
 .add-url-modal::before,
+.add-link-flow::before,
 .settings-window::before,
 .folder-modal::before {
   position: absolute;
@@ -136,6 +138,7 @@
 
 .modal-surface > *,
 .add-url-modal > *,
+.add-link-flow > *,
 .settings-window > *,
 .folder-modal > * {
   z-index: 1;
@@ -188,6 +191,9 @@
 
 html[data-theme='light'] .modal-surface,
 html[data-theme='light'] .add-url-modal,
+html[data-theme='light'] .add-link-flow,
+html[data-theme='light'] .add-link-onboarding,
+html[data-theme='light'] .add-link-details,
 html[data-theme='light'] .folder-modal {
   --modal-surface-background: rgba(247, 247, 250, 0.98);
   --modal-surface-border: rgba(218, 219, 224, 0.78);
@@ -230,8 +236,31 @@ html[data-theme='light'] .folder-modal {
   );
 }
 
-html[data-theme='light'] :is(.modal-surface, .add-url-modal, .folder-modal) .modal-close {
+html[data-theme='light'] :is(.modal-surface, .add-url-modal, .add-link-flow, .add-link-onboarding, .add-link-details, .folder-modal) .modal-close {
   color: var(--modal-text-secondary);
   border-color: var(--modal-control-border);
   background: var(--modal-control-background);
+}
+
+/* Shared glass material, matching the spaces management dialog. */
+.modal-portal-layer .modal-backdrop :is(.add-url-modal:not(.edit-spaces-modal), .add-link-flow),
+.modal-portal-layer .modal-surface.add-link-color-popover {
+  --modal-surface-background: linear-gradient(180deg, rgba(82,82,82,.2), rgba(20,20,20,.2)), rgba(255,255,255,.1);
+  --modal-card-background: rgba(255,255,255,.06);
+  --modal-control-background: rgba(255,255,255,.08);
+  --modal-control-background-active: rgba(255,255,255,.12);
+  background: var(--modal-surface-background);
+  -webkit-backdrop-filter: blur(100px);
+  backdrop-filter: blur(100px);
+}
+
+/* These dialogs use a separate dimmer, as settings does. */
+.add-url-backdrop::before, .create-folder-backdrop::before { opacity: 0; }
+
+/* These surfaces already have a persistent, pre-rendered glass layer behind them. */
+.modal-portal-layer .modal-backdrop .add-link-flow:not(.edit-spaces-modal),
+.modal-portal-layer .modal-backdrop .add-url-modal.create-folder-modal,
+.modal-portal-layer .modal-surface.add-link-color-popover {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }

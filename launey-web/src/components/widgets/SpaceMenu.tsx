@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion'
-import { FolderPlus, Image, Info, Link, Trash } from '@phosphor-icons/react'
+import { FolderPlus, Image, Info, Link, PencilSimple, Trash } from '@phosphor-icons/react'
 import { FEATURE_FLAGS } from '../../config/buildInfo'
 import './ContextMenu.css'
 
@@ -10,6 +10,7 @@ interface SpaceMenuProps {
   showDeleteSpace?: boolean
   onAddUrl: () => void
   onCreateFolder: () => void
+  onEditSpace: () => void
   onChangeBackground: () => void
   onOpenWhatsNew?: () => void
   onDeleteSpace: () => void
@@ -23,6 +24,7 @@ export function SpaceMenu({
   onAddUrl,
   onCreateFolder,
   onChangeBackground,
+  onEditSpace,
   onOpenWhatsNew,
   onDeleteSpace,
 }: SpaceMenuProps) {
@@ -52,6 +54,10 @@ export function SpaceMenu({
           <Image size={13} weight="fill" />
         </span>
         Изменить фон
+      </button>
+      <button className="context-menu-item" type="button" onClick={onEditSpace}>
+        <span className="context-menu-icon"><PencilSimple size={13} weight="bold" /></span>
+        Редактировать пространство
       </button>
       {FEATURE_FLAGS.showWhatsNewMenuItem && onOpenWhatsNew ? (
         <button className="context-menu-item" type="button" onClick={onOpenWhatsNew}>

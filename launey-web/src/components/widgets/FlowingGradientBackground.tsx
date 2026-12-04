@@ -1,27 +1,30 @@
 import type { CSSProperties } from 'react'
+import './FlowingGradientBackground.css'
 
 interface FlowingGradientBackgroundProps {
   colors?: readonly string[]
+  isAnimated?: boolean
 }
 
 type FlowBlobStyle = CSSProperties & {
   '--flow-color': string
 }
 
-const DEFAULT_FLOW_COLORS = [
-  '#1648b8',
-  '#176fe5',
-  '#16b9e8',
-  '#e3bd1d',
-  '#d94a3f',
-  '#24334d',
+export const LAUNEY_FLOW_COLORS = [
+  '#dce8ff',
+  '#4f8edc',
+  '#2456a4',
+  '#777b96',
+  '#c27a36',
+  '#b8c5df',
 ] as const
 
 export function FlowingGradientBackground({
-  colors = DEFAULT_FLOW_COLORS,
+  colors = LAUNEY_FLOW_COLORS,
+  isAnimated = true,
 }: FlowingGradientBackgroundProps) {
   return (
-    <div className="flowing-gradient-background" aria-hidden="true">
+    <div className={isAnimated ? 'flowing-gradient-background' : 'flowing-gradient-background is-paused'} aria-hidden="true">
       {colors.map((color, index) => (
         <span
           key={`${color}-${index}`}

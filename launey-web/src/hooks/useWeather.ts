@@ -58,6 +58,7 @@ export function useWeather(city: string) {
             ? '--'
             : `${state.temperatureC}°`,
       weatherIconKind: resolveWeatherIconKind(state.weatherCode),
+      isInitialLoading: state.temperatureC === null && state.isLoading,
     }),
     [state.isLoading, state.temperatureC, state.weatherCode],
   )

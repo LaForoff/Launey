@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
   DndContext,
@@ -33,19 +33,24 @@ interface EditSpacesOrderModalProps {
   spaces: Space[]
   onClose: () => void
   onSave: (nextSpaces: Space[]) => void
+  onCreate: () => void
 }
 
-export function EditSpacesOrderModal({ isOpen, spaces, onClose, onSave }: EditSpacesOrderModalProps) {
+export function EditSpacesOrderModal({ isOpen, spaces, onClose, onSave, onCreate }: EditSpacesOrderModalProps) {
   const shouldReduceMotion = Boolean(useReducedMotion())
+  const [glassSize, setGlassSize] = useState({ width: 400, height: 560 })
 
   return (
     <ModalPortal>
+      <div className={isOpen ? 'edit-spaces-glass-prewarm is-visible' : 'edit-spaces-glass-prewarm'} style={glassSize} aria-hidden="true" />
       <AnimatePresence>
         {isOpen ? (
           <EditSpacesOrderModalForm
             initialSpaces={spaces}
+            onMeasure={setGlassSize}
             onClose={onClose}
             onSave={onSave}
+            onCreate={onCreate}
             shouldReduceMotion={shouldReduceMotion}
           />
         ) : null}
@@ -56,23 +61,38 @@ export function EditSpacesOrderModal({ isOpen, spaces, onClose, onSave }: EditSp
 
 interface EditSpacesOrderModalFormProps {
   initialSpaces: Space[]
+  onMeasure: (size: { width: number; height: number }) => void
   onClose: () => void
   onSave: (nextSpaces: Space[]) => void
   shouldReduceMotion: boolean
+  onCreate: () => void
 }
 
 function EditSpacesOrderModalForm({
   initialSpaces,
+  onMeasure,
   onClose,
   onSave,
   shouldReduceMotion,
+  onCreate,
 }: EditSpacesOrderModalFormProps) {
+  const modalRef = useRef<HTMLElement>(null)
   const [draftSpaces, setDraftSpaces] = useState<Space[]>(initialSpaces)
   const [spaceToDelete, setSpaceToDelete] = useState<Space | null>(null)
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
   const ids = useMemo(() => draftSpaces.map((space) => space.id), [draftSpaces])
   const visibleRows = Math.min(draftSpaces.length, 6)
   const listHeight = visibleRows > 0 ? visibleRows * 44 + (visibleRows - 1) * 12 : 44
+
+  useLayoutEffect(() => {
+    const modal = modalRef.current
+    if (!modal) return
+    const measure = () => onMeasure({ width: modal.offsetWidth, height: modal.offsetHeight })
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(modal)
+    return () => observer.disconnect()
+  }, [onMeasure])
 
   useEffect(() => {
     setDraftSpaces(initialSpaces)
@@ -134,13 +154,14 @@ function EditSpacesOrderModalForm({
       transition={{ duration: shouldReduceMotion ? 0.18 : 0.26, ease: MODAL_EASE }}
     >
       <motion.section
+        ref={modalRef}
         className="add-url-modal edit-spaces-modal"
         aria-label="Изменить порядок пространств"
         {...getCenteredModalAnimation(shouldReduceMotion)}
         transition={{ duration: shouldReduceMotion ? 0.18 : MODAL_DURATION, ease: MODAL_EASE }}
       >
         <div className="modal-header">
-          <h2>Изменить порядок пространств</h2>
+          <h2>Управление пространствами</h2>
           <button className="modal-close" type="button" aria-label="Закрыть" onClick={onClose}>
             <X size={18} weight="bold" />
           </button>
@@ -161,6 +182,9 @@ function EditSpacesOrderModalForm({
           </SortableContext>
         </DndContext>
 
+        <div className="space-management-actions">
+          <button className="modal-button modal-button-secondary" type="button" disabled={canSave} onClick={onCreate}>Добавить пространство</button>
+        </div>
         <div className="modal-actions edit-spaces-actions">
           <button className="modal-button modal-button-secondary" type="button" onClick={onClose}>
             Отмена

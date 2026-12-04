@@ -115,13 +115,13 @@
 			);
 			mainGroup = 0EE154772FE01CB300FC7AA5;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				0EE154932FE3000000FC7AA5 /* XCRemoteSwiftPackageReference "Sparkle" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 0EE154812FE01CB300FC7AA5 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
-			packageReferences = (
-				0EE154932FE3000000FC7AA5 /* XCRemoteSwiftPackageReference "Sparkle" */,
-			);
 			targets = (
 				0EE1547F2FE01CB300FC7AA5 /* Launey */,
 			);
@@ -139,6 +139,25 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		0EE154902FE2000000FC7AA5 /* Build and Embed Web Frontend */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build and Embed Web Frontend";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/zsh;
+			shellScript = "set -euo pipefail\n\nPROJECT_ROOT=\"$(cd \"${SRCROOT}/..\" && pwd)\"\nWEB_DIR=\"${PROJECT_ROOT}/launey-web\"\nDIST_DIR=\"${WEB_DIR}/dist\"\nWEB_DEST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/web\"\n\nexport PATH=\"/usr/local/bin:/opt/homebrew/bin:${PATH}\"\n\nif [[ ! -f \"${WEB_DIR}/package.json\" ]]; then\n    echo \"error: Launey web project was not found at ${WEB_DIR}\"\n    exit 1\nfi\n\nif ! command -v npm >/dev/null 2>&1; then\n    echo \"error: npm was not found. Install Node.js before building Launey.app\"\n    exit 1\nfi\n\necho \"Building Launey web frontend from ${WEB_DIR}\"\ncd \"${WEB_DIR}\"\nif ! npm run build; then\n    echo \"error: npm run build failed for ${WEB_DIR}\"\n    exit 1\nfi\n\nif [[ ! -d \"${DIST_DIR}\" || ! -f \"${DIST_DIR}/index.html\" ]]; then\n    echo \"error: Web build completed but ${DIST_DIR}/index.html was not created\"\n    exit 1\nfi\n\necho \"Embedding web frontend into ${WEB_DEST}\"\nrm -rf \"${WEB_DEST}\"\nmkdir -p \"${WEB_DEST}\"\nditto \"${DIST_DIR}\" \"${WEB_DEST}\"\nrm -rf \"${WEB_DEST}/user-icons\" \"${WEB_DEST}/icon-cache\"\n\necho \"Bundled web frontend: ${WEB_DEST}/index.html\"\n";
+		};
 		0EE154962FE5000000FC7AA5 /* Complete Sparkle Russian Localization */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -159,25 +178,6 @@
 			shellPath = /bin/zsh;
 			shellScript = "\"${SRCROOT}/scripts/complete-sparkle-localization.sh\"\n";
 		};
-		0EE154902FE2000000FC7AA5 /* Build and Embed Web Frontend */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
-			);
-			name = "Build and Embed Web Frontend";
-			outputFileListPaths = (
-			);
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/zsh;
-			shellScript = "set -euo pipefail\n\nPROJECT_ROOT=\"$(cd \"${SRCROOT}/..\" && pwd)\"\nWEB_DIR=\"${PROJECT_ROOT}/launey-web\"\nDIST_DIR=\"${WEB_DIR}/dist\"\nWEB_DEST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/web\"\n\nexport PATH=\"/usr/local/bin:/opt/homebrew/bin:${PATH}\"\n\nif [[ ! -f \"${WEB_DIR}/package.json\" ]]; then\n    echo \"error: Launey web project was not found at ${WEB_DIR}\"\n    exit 1\nfi\n\nif ! command -v npm >/dev/null 2>&1; then\n    echo \"error: npm was not found. Install Node.js before building Launey.app\"\n    exit 1\nfi\n\necho \"Building Launey web frontend from ${WEB_DIR}\"\ncd \"${WEB_DIR}\"\nif ! npm run build; then\n    echo \"error: npm run build failed for ${WEB_DIR}\"\n    exit 1\nfi\n\nif [[ ! -d \"${DIST_DIR}\" || ! -f \"${DIST_DIR}/index.html\" ]]; then\n    echo \"error: Web build completed but ${DIST_DIR}/index.html was not created\"\n    exit 1\nfi\n\necho \"Embedding web frontend into ${WEB_DEST}\"\nrm -rf \"${WEB_DEST}\"\nmkdir -p \"${WEB_DEST}\"\nditto \"${DIST_DIR}\" \"${WEB_DEST}\"\nrm -rf \"${WEB_DEST}/user-icons\" \"${WEB_DEST}/icon-cache\"\n\necho \"Bundled web frontend: ${WEB_DEST}/index.html\"\n";
-		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -189,25 +189,6 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
-
-/* Begin XCRemoteSwiftPackageReference section */
-		0EE154932FE3000000FC7AA5 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/sparkle-project/Sparkle";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 2.0.0;
-			};
-		};
-/* End XCRemoteSwiftPackageReference section */
-
-/* Begin XCSwiftPackageProductDependency section */
-		0EE154942FE3000000FC7AA5 /* Sparkle */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 0EE154932FE3000000FC7AA5 /* XCRemoteSwiftPackageReference "Sparkle" */;
-			productName = Sparkle;
-		};
-/* End XCSwiftPackageProductDependency section */
 
 /* Begin XCBuildConfiguration section */
 		0EE154892FE01CB400FC7AA5 /* Debug */ = {
@@ -337,7 +318,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				DEVELOPMENT_TEAM = 4A3545UFH7;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -349,7 +330,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.5;
+				MARKETING_VERSION = 0.1.6;
 				PRODUCT_BUNDLE_IDENTIFIER = designby4roff.Launey;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -369,7 +350,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				DEVELOPMENT_TEAM = 4A3545UFH7;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -381,7 +362,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.5;
+				MARKETING_VERSION = 0.1.6;
 				PRODUCT_BUNDLE_IDENTIFIER = designby4roff.Launey;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -416,6 +397,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		0EE154932FE3000000FC7AA5 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 2.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		0EE154942FE3000000FC7AA5 /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 0EE154932FE3000000FC7AA5 /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 0EE154782FE01CB300FC7AA5 /* Project object */;
 }

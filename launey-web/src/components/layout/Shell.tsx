@@ -10,7 +10,6 @@ import {
 } from 'react'
 import { Header } from '../widgets/Header'
 import { SearchField } from '../widgets/SearchField'
-import { ActionBar } from '../widgets/ActionBar'
 import { AddUrlModal, type AddUrlPayload } from '../widgets/AddUrlModal'
 import { ChangeBackgroundModal } from '../widgets/ChangeBackgroundModal'
 import { DeleteFolderModal } from '../widgets/DeleteFolderModal'
@@ -24,12 +23,13 @@ import { SpaceMenu } from '../widgets/SpaceMenu'
 import { SettingsWindow, type SettingsSection } from '../widgets/SettingsWindow'
 import { ReleaseChangelogModal } from '../widgets/ReleaseChangelogModal'
 import { PersistentModalBackdrop } from '../widgets/PersistentModalBackdrop'
+import { ModalPortal } from '../widgets/ModalPortal'
 import { Toast, type ToastMessage } from '../widgets/Toast'
 import { UrlContextMenu } from '../widgets/UrlContextMenu'
 import { TileGrid } from '../tiles/TileGrid'
 import { SpaceDots } from '../spaces/SpaceDots'
 import { FolderModal } from '../folder/FolderModal'
-import { GlowSwap } from '../ui/GlowSwap'
+import { FlowingGradientBackground, LAUNEY_FLOW_COLORS } from '../widgets/FlowingGradientBackground'
 import { useSpacesStorage } from '../../hooks/useSpacesStorage'
 import type { FolderTile as FolderTileType, Space, SpaceBackground, UrlTile } from '../../types/space'
 import {
@@ -49,24 +49,48 @@ import {
   type AppSettings,
 } from '../../lib/settingsApi'
 import { getTileFallbackIcon } from '../../lib/urlTile'
+import { rememberFolderOrigin, restoreFolderItems } from '../../lib/folderRestore'
 import { fromLauneyExportSpaces, toLauneyExportSpaces, type LauneyExportFile } from '../../lib/launeySync'
-import { downloadLauneyExport, exportLauneyData, importLauneyData } from '../../lib/syncApi'
-import { GearSix, PencilSimple, Plus } from '@phosphor-icons/react'
+import {
+  createAutomaticBackup,
+  downloadLauneyExport,
+  exportLauneyData,
+  importLauneyData,
+  pullLauneyDataFromICloud,
+  pushLauneyDataToICloud,
+  selectICloudDriveFolder,
+} from '../../lib/syncApi'
+import { GearSix, SquaresFour } from '@phosphor-icons/react'
 import { APP_VERSION } from '../../config/buildInfo'
 import './Shell.css'
 
+// Kept for a later, deliberately profiled replacement of the dynamic wallpaper.
+// The current blur-and-blend implementation is too expensive for a full-screen surface.
+const ENABLE_DYNAMIC_WALLPAPER_EXPERIMENT = false
+
 const ADAPTIVE_WALLPAPER_ACCENT = true
 const WALLPAPER_ACCENT_FALLBACK: RgbColor = { r: 90, g: 98, b: 112 }
+const STATIC_WALLPAPER_BROWSER_TINT: RgbColor = { r: 11, g: 15, b: 24 }
 const SLIDER_ACCENT_FALLBACK: RgbColor = { r: 0, g: 127, b: 255 }
 const NEUTRAL_ACCENT_RGB = formatRgbCss(WALLPAPER_ACCENT_FALLBACK)
 const NEUTRAL_SLIDER_RGB = formatRgbCss(SLIDER_ACCENT_FALLBACK)
 const SEEN_RELEASE_CHANGELOG_VERSION_KEY = 'launey-seen-release-changelog-version'
+const FALLBACK_BACKGROUND: SpaceBackground = { type: 'default' }
+
+const ICLOUD_DRIVE_ACKNOWLEDGED_VERSION_KEY = 'launey-icloud-drive-acknowledged-version'
 let hasWarnedAboutAccentExtraction = false
+export type ICloudDriveState = 'current' | 'remoteChanges' | 'localChanges' | 'error' | 'inactive'
+
+interface ICloudDriveUpdate {
+  file: LauneyExportFile
+  version: string
+}
 
 interface ShellProps {
   spaces: Space[]
   activeSpaceIndex: number
   autoFocusSearch?: boolean
+  externalModalOpen?: boolean
   settingsOpenRequest?: {
     key: number
     section: SettingsSection
@@ -78,6 +102,7 @@ export function Shell({
   spaces,
   activeSpaceIndex,
   autoFocusSearch = false,
+  externalModalOpen = false,
   settingsOpenRequest = null,
   onOpenWhatsNew,
 }: ShellProps) {
@@ -88,6 +113,7 @@ export function Shell({
     persistActiveSpaceId,
     activeSpaceIndex: currentSpaceIndex,
     setActiveSpaceId,
+    isHydrated: areSpacesHydrated,
   } = useSpacesStorage(spaces, activeSpaceIndex)
   const [urlModal, setUrlModal] = useState<{
     isOpen: boolean
@@ -122,6 +148,7 @@ export function Shell({
     sourceRect: null,
   })
   const [isFolderModalEditMode, setIsFolderModalEditMode] = useState(false)
+  const [isFolderHiddenForBuilder, setIsFolderHiddenForBuilder] = useState(false)
   const [isBackgroundModalOpen, setIsBackgroundModalOpen] = useState(false)
   const [isDeleteSpaceModalOpen, setIsDeleteSpaceModalOpen] = useState(false)
   const [isCreateSpaceModalOpen, setIsCreateSpaceModalOpen] = useState(false)
@@ -144,12 +171,13 @@ export function Shell({
   const [spaceTitleDraft, setSpaceTitleDraft] = useState('')
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
   const [isReleaseChangelogOpen, setIsReleaseChangelogOpen] = useState(
-    () => window.localStorage.getItem(SEEN_RELEASE_CHANGELOG_VERSION_KEY) !== APP_VERSION,
+    () => false,
   )
   const [requestedSettingsSection, setRequestedSettingsSection] = useState<SettingsSection | null>(null)
   const [appSettings, setAppSettings] = useState<AppSettings>(
     () => loadAppSettingsFromLocalStorage() ?? DEFAULT_APP_SETTINGS,
   )
+  const [backupSettingsReady, setBackupSettingsReady] = useState(false)
   const [draftAppSettings, setDraftAppSettings] = useState<AppSettings>(
     () => loadAppSettingsFromLocalStorage() ?? DEFAULT_APP_SETTINGS,
   )
@@ -157,18 +185,20 @@ export function Shell({
   const [decodedIcons, setDecodedIcons] = useState<Set<string>>(() => new Set())
   const [highlightedFolderId, setHighlightedFolderId] = useState<string | null>(null)
   const [exitingTileIds, setExitingTileIds] = useState<Set<string>>(() => new Set())
+  const [pendingICloudDriveUpdate, setPendingICloudDriveUpdate] = useState<ICloudDriveUpdate | null>(null)
+  const [iCloudDriveState, setICloudDriveState] = useState<ICloudDriveState>('inactive')
   const settingsSaveTimeoutRef = useRef<number | null>(null)
   const createdFolderHighlightTimeoutRef = useRef<number | null>(null)
   const settingsSaveJobIdRef = useRef(0)
+  const didCheckICloudDriveOnLaunchRef = useRef(false)
+  const didStartICloudDriveAutoPushRef = useRef(false)
+  const suppressICloudDrivePushUntilRef = useRef(0)
   const draftSettingsRef = useRef<AppSettings>(appSettings)
   const isAppSettingsLoadedRef = useRef(false)
-  const spaceTitleRef = useRef<HTMLHeadingElement | null>(null)
+  const backupFailureNotifiedRef = useRef(false)
   const spaceTitleInputRef = useRef<HTMLInputElement | null>(null)
-  const actionBarWrapRef = useRef<HTMLDivElement | null>(null)
   const editModeButtonRef = useRef<HTMLButtonElement | null>(null)
-  const previousTitleWidthRef = useRef<number | null>(null)
   const previousEditButtonWidthRef = useRef<number | null>(null)
-  const actionShiftRafRef = useRef<number | null>(null)
   const editButtonWidthRafRef = useRef<number | null>(null)
   const exitingTileTimeoutsRef = useRef(new Map<string, number>())
   const dragStateRef = useRef<{
@@ -209,8 +239,18 @@ export function Shell({
         ) ?? null
       : null
   const previewSettings = isSettingsOpen ? draftAppSettings : appSettings
-  const background = getEffectiveBackground(previewSettings.background, activeSpace.background)
-  const isAnyOverlayOpen =
+  const configuredBackground = getEffectiveBackground(previewSettings.background, activeSpace.background)
+  const configuredBackgroundKey = configuredBackground.type === 'default' ? 'default' : `${configuredBackground.type}:${configuredBackground.value}`
+  const [failedBackgroundKey, setFailedBackgroundKey] = useState<string | null>(null)
+  const background = failedBackgroundKey === configuredBackgroundKey ? FALLBACK_BACKGROUND : configuredBackground
+  const browserThemeColorRef = useRef<RgbColor>(WALLPAPER_ACCENT_FALLBACK)
+  const backgroundLoadKey = background.type === 'default' ? 'default' : `${background.type}:${background.value}`
+  const [readyBackgroundKey, setReadyBackgroundKey] = useState<string | null>(null)
+  const isBackgroundVisualReady = background.type === 'default' || readyBackgroundKey === backgroundLoadKey
+  // Contextual menus are small, local surfaces. They do not add a full-viewport
+  // backdrop, so the wallpaper must retain its configured blur behind them.
+  const isViewportModalOpen =
+    externalModalOpen ||
     isSettingsOpen ||
     isReleaseChangelogOpen ||
     urlModal.isOpen ||
@@ -220,7 +260,11 @@ export function Shell({
     folderBuilderModal.isOpen ||
     isEditSpacesModalOpen ||
     Boolean(deleteTarget) ||
-    Boolean(folderDeleteTarget) ||
+    Boolean(folderDeleteTarget)
+  // Menus still count as an overlay for gesture and animation guards below,
+  // but deliberately do not participate in the wallpaper-blur workaround.
+  const isAnyOverlayOpen =
+    isViewportModalOpen ||
     folderModalState.isOpen ||
     Boolean(spaceMenu) ||
     Boolean(urlMenu) ||
@@ -254,18 +298,26 @@ export function Shell({
 
   useEffect(() => {
     const root = document.documentElement
+    const isDefaultBackground = background.type === 'default'
 
     if (!ADAPTIVE_WALLPAPER_ACCENT) {
       root.style.setProperty('--wallpaper-accent-rgb', NEUTRAL_ACCENT_RGB)
       root.style.setProperty('--slider-accent-rgb', NEUTRAL_SLIDER_RGB)
-      updateBrowserThemeColor(WALLPAPER_ACCENT_FALLBACK)
+      if (isDefaultBackground) {
+        browserThemeColorRef.current = STATIC_WALLPAPER_BROWSER_TINT
+        updateBrowserThemeColor(STATIC_WALLPAPER_BROWSER_TINT)
+      }
       return
     }
 
     let isCancelled = false
     root.style.setProperty('--wallpaper-accent-rgb', NEUTRAL_ACCENT_RGB)
     root.style.setProperty('--slider-accent-rgb', NEUTRAL_SLIDER_RGB)
-    updateBrowserThemeColor(WALLPAPER_ACCENT_FALLBACK)
+    // Keep the current Safari tint while a custom image is being sampled;
+    // applying the fallback here causes a visible gray flash on space changes.
+    if (isDefaultBackground) {
+      updateBrowserThemeColor(STATIC_WALLPAPER_BROWSER_TINT)
+    }
 
     void getAdaptiveModalColors(background).then(({ accent }) => {
       if (isCancelled) {
@@ -274,13 +326,42 @@ export function Shell({
 
       root.style.setProperty('--wallpaper-accent-rgb', formatRgbCss(accent))
       root.style.setProperty('--slider-accent-rgb', NEUTRAL_SLIDER_RGB)
-      updateBrowserThemeColor(accent)
+      browserThemeColorRef.current = isDefaultBackground ? STATIC_WALLPAPER_BROWSER_TINT : accent
+      updateBrowserThemeColor(browserThemeColorRef.current)
     })
 
     return () => {
       isCancelled = true
     }
   }, [background])
+
+  useEffect(() => {
+    if (!isImageBackground(background)) {
+      return
+    }
+
+    let isCancelled = false
+    const image = new Image()
+    image.decoding = 'async'
+    image.src = background.value
+
+    const markReady = () => {
+      if (!isCancelled) {
+        setReadyBackgroundKey(backgroundLoadKey)
+      }
+    }
+
+    if (typeof image.decode === 'function') {
+      void image.decode().then(markReady).catch(() => { if (!isCancelled) setFailedBackgroundKey(backgroundLoadKey) })
+    } else {
+      image.onload = markReady
+      image.onerror = () => { if (!isCancelled) setFailedBackgroundKey(backgroundLoadKey) }
+    }
+
+    return () => {
+      isCancelled = true
+    }
+  }, [background, backgroundLoadKey])
 
   function prepareForSpaceSwitch() {
     setSpaceMenu(null)
@@ -300,49 +381,6 @@ export function Shell({
     spaceTitleInputRef.current?.focus()
     spaceTitleInputRef.current?.select()
   }, [isSpaceTitleEditing])
-
-  useLayoutEffect(() => {
-    const titleElement = spaceTitleRef.current
-    const actionWrapElement = actionBarWrapRef.current
-
-    if (!titleElement || !actionWrapElement) {
-      return
-    }
-
-    const nextTitleWidth = titleElement.getBoundingClientRect().width
-    const previousTitleWidth = previousTitleWidthRef.current ?? nextTitleWidth
-    previousTitleWidthRef.current = nextTitleWidth
-
-    const shiftDelta = previousTitleWidth - nextTitleWidth
-
-    if (isReducedMotion || Math.abs(shiftDelta) < 0.5) {
-      actionWrapElement.style.transition = ''
-      actionWrapElement.style.transform = 'translate3d(0, 0, 0)'
-      return
-    }
-
-    if (actionShiftRafRef.current !== null) {
-      window.cancelAnimationFrame(actionShiftRafRef.current)
-      actionShiftRafRef.current = null
-    }
-
-    actionWrapElement.style.transition = 'none'
-    actionWrapElement.style.transform = `translate3d(${shiftDelta}px, 0, 0)`
-    void actionWrapElement.offsetWidth
-
-    actionShiftRafRef.current = window.requestAnimationFrame(() => {
-      actionWrapElement.style.transition = 'transform 420ms cubic-bezier(0.22, 1, 0.36, 1)'
-      actionWrapElement.style.transform = 'translate3d(0, 0, 0)'
-      actionShiftRafRef.current = null
-    })
-
-    return () => {
-      if (actionShiftRafRef.current !== null) {
-        window.cancelAnimationFrame(actionShiftRafRef.current)
-        actionShiftRafRef.current = null
-      }
-    }
-  }, [activeSpace.id, isReducedMotion])
 
   useLayoutEffect(() => {
     const editButtonElement = editModeButtonRef.current
@@ -575,6 +613,7 @@ export function Shell({
         setAppSettings(loadedSettings)
         setDraftAppSettings(loadedSettings)
         saveAppSettingsToLocalStorage(loadedSettings)
+        setBackupSettingsReady(true)
       } catch {
         const fallbackSettings = localSettings ?? DEFAULT_APP_SETTINGS
         setAppSettings(fallbackSettings)
@@ -585,6 +624,32 @@ export function Shell({
       }
     })()
   }, [])
+
+  useEffect(() => {
+    if (import.meta.env.DEV || !areSpacesHydrated || !backupSettingsReady || !localSpaces.some((space) => space.tiles.length > 0)) return
+    let cancelled = false
+    let inFlight = false
+    const backup = async () => {
+      if (inFlight) return
+      inFlight = true
+      try {
+        await createAutomaticBackup({
+          spaces: toLauneyExportSpaces(localSpaces),
+          activeSpaceId: localSpaces[currentSpaceIndex]?.id ?? localSpaces[0].id,
+          settings: appSettings,
+        })
+        if (!cancelled) backupFailureNotifiedRef.current = false
+      } catch {
+        if (!cancelled && !backupFailureNotifiedRef.current) {
+          backupFailureNotifiedRef.current = true
+          showToast('warning', 'Не удалось создать резервную копию. Проверьте свободное место и файлы иконок и обоев.')
+        }
+      } finally { inFlight = false }
+    }
+    const initial = window.setTimeout(() => { void backup() }, 30_000)
+    const interval = window.setInterval(() => { void backup() }, 5 * 60_000)
+    return () => { cancelled = true; window.clearTimeout(initial); window.clearInterval(interval) }
+  }, [areSpacesHydrated, backupSettingsReady, localSpaces, currentSpaceIndex, appSettings])
 
   useEffect(() => {
     if (!isAppSettingsLoadedRef.current) {
@@ -793,7 +858,26 @@ export function Shell({
 
     const currentDeleteTarget = deleteTarget
     setDeleteTarget(null)
+    if (currentDeleteTarget.folderId && openedFolder?.kind === 'folder' && openedFolder.items.length === 1) closeFolderModal()
     startTileExit(currentDeleteTarget.tile.id, async () => {
+      if (currentDeleteTarget.folderId) {
+        const sourceSpaceId = activeSpace.id
+        setSpaces((currentSpaces) => {
+          const source = currentSpaces.find((space) => space.id === sourceSpaceId)
+          const folderIndex = source?.tiles.findIndex((tile) => tile.kind === 'folder' && tile.id === currentDeleteTarget.folderId) ?? -1
+          const folder = source?.tiles[folderIndex]
+          if (!folder || folder.kind !== 'folder') return currentSpaces
+          const item = folder.items.find((entry) => entry.id === currentDeleteTarget.tile.id)
+          if (!item) return currentSpaces
+          const remaining = folder.items.filter((entry) => entry.id !== item.id)
+          const updated = currentSpaces.map((space) => space.id !== sourceSpaceId ? space : {
+            ...space,
+            tiles: space.tiles.flatMap((tile) => tile.id !== folder.id || tile.kind !== 'folder' ? [tile] : remaining.length ? [{ ...tile, items: remaining, icon: remaining[0].icon, accent: remaining[0].accent }] : []),
+          })
+          return restoreFolderItems(updated, [item], sourceSpaceId, remaining.length ? folderIndex + 1 : folderIndex)
+        })
+        return
+      }
       const iconToDelete = currentDeleteTarget.tile.icon
 
       setSpaces((currentSpaces) =>
@@ -842,12 +926,6 @@ export function Shell({
     setUrlModal({ isOpen: false, mode: 'add', folderId: undefined })
   }
 
-  function handleOpenSpaceMenu(rect: DOMRect) {
-    setUrlMenu(null)
-    setFolderMenu(null)
-    setSpaceMenu({ x: rect.left, y: rect.bottom + 8, source: 'action-bar' })
-  }
-
   function handleSpaceAreaContextMenu(event: ReactMouseEvent<HTMLElement>) {
     event.preventDefault()
     setUrlMenu(null)
@@ -877,6 +955,11 @@ export function Shell({
     setFolderModalState((currentState) => ({
       ...currentState,
       isOpen: false,
+      sourceRect: (() => {
+        const tile = Array.from(document.querySelectorAll<HTMLElement>('.folder-tile[data-folder-id]')).find((node) => node.dataset.folderId === currentState.folderId)
+        const rect = tile?.querySelector<HTMLElement>('.folder-preview')?.getBoundingClientRect()
+        return rect ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height } : currentState.sourceRect
+      })(),
     }))
   }
 
@@ -958,6 +1041,14 @@ export function Shell({
     })
   }
 
+  function openAddToFolderModal() {
+    const targetFolder = folderMenu?.tile
+    if (!targetFolder) return
+    setFolderMenu(null)
+    setIsFolderHiddenForBuilder(true)
+    setFolderBuilderModal({ isOpen: true, mode: 'edit', folderId: targetFolder.id })
+  }
+
   function openEditSpacesModal() {
     setIsEditSpacesModalOpen(true)
   }
@@ -996,9 +1087,9 @@ export function Shell({
     const createdFolderId = `folder-${Date.now()}`
 
     const selectedItems = localSpaces.flatMap((space) =>
-      space.tiles.flatMap((tile) =>
+      space.tiles.flatMap((tile, tileIndex) =>
         tile.kind === 'url' && Boolean(selectedBySpace.get(space.id)?.has(tile.id))
-          ? [stripRestoreOrigin(tile)]
+          ? [rememberFolderOrigin(tile, space.id, tileIndex)]
           : [],
       ),
     )
@@ -1077,14 +1168,12 @@ export function Shell({
 
     const keptFolderItems = editingFolder.items
       .filter((item) => selectedFolderIds.has(item.id))
-      .map(stripRestoreOrigin)
     const releasedFolderItems = editingFolder.items
       .filter((item) => !selectedFolderIds.has(item.id))
-      .map(stripRestoreOrigin)
     const addedItems = localSpaces.flatMap((space) =>
-      space.tiles.flatMap((tile) =>
+      space.tiles.flatMap((tile, tileIndex) =>
         tile.kind === 'url' && Boolean(selectedBySpace.get(space.id)?.has(tile.id))
-          ? [stripRestoreOrigin(tile)]
+          ? [rememberFolderOrigin(tile, space.id, tileIndex)]
           : [],
       ),
     )
@@ -1094,8 +1183,9 @@ export function Shell({
       return
     }
 
-    setSpaces((currentSpaces) =>
-      currentSpaces.map((space) => {
+    setSpaces((currentSpaces) => {
+      let fallbackIndex: number | undefined
+      const updated = currentSpaces.map((space) => {
         const selectedIds = selectedBySpace.get(space.id)
         const filteredTiles = space.tiles.filter(
           (tile) => !(tile.kind === 'url' && selectedIds?.has(tile.id)),
@@ -1123,17 +1213,15 @@ export function Shell({
             : tile,
         )
 
-        if (releasedFolderItems.length > 0) {
-          const insertIndex = folderIndex >= 0 ? folderIndex + 1 : nextTiles.length
-          nextTiles.splice(insertIndex, 0, ...releasedFolderItems)
-        }
+        fallbackIndex = folderIndex >= 0 ? folderIndex + 1 : nextTiles.length
 
         return {
           ...space,
           tiles: nextTiles,
         }
-      }),
-    )
+      })
+      return restoreFolderItems(updated, releasedFolderItems, activeSpace.id, fallbackIndex)
+    })
 
     setFolderBuilderModal({
       isOpen: false,
@@ -1209,20 +1297,17 @@ export function Shell({
     }
 
     startTileExit(currentFolderDeleteTarget.id, async () => {
-      setSpaces((currentSpaces) =>
-        currentSpaces.map((space, index) =>
-          index === currentSpaceIndex
-            ? {
-                ...space,
-                tiles: space.tiles.flatMap((tile) =>
-                  tile.id === currentFolderDeleteTarget.id && tile.kind === 'folder'
-                    ? currentFolderDeleteTarget.items
-                    : [tile],
-                ),
-              }
-            : space,
-        ),
-      )
+      const sourceSpaceId = activeSpace.id
+      setSpaces((currentSpaces) => {
+        const source = currentSpaces.find((space) => space.id === sourceSpaceId)
+        const folderIndex = source?.tiles.findIndex((tile) => tile.kind === 'folder' && tile.id === currentFolderDeleteTarget.id) ?? -1
+        const folder = source?.tiles[folderIndex]
+        if (!folder || folder.kind !== 'folder') return currentSpaces
+        const updated = currentSpaces.map((space) => space.id === sourceSpaceId
+          ? { ...space, tiles: space.tiles.filter((tile) => tile.id !== folder.id) }
+          : space)
+        return restoreFolderItems(updated, folder.items, sourceSpaceId, folderIndex)
+      })
     })
   }
 
@@ -1409,6 +1494,10 @@ export function Shell({
       ...currentSettings,
       background: payload.background,
       backgroundDim: payload.recommendedDim ?? currentSettings.backgroundDim,
+      // The animated blur circles belong only to Launey's built-in wallpaper.
+      // Leaving them under user media needlessly keeps a costly GPU composition alive.
+      dynamicBackground:
+        payload.background.type === 'default' ? currentSettings.dynamicBackground : false,
     })
 
     setAppSettings(nextSettings)
@@ -1464,8 +1553,9 @@ export function Shell({
     await persistSettingsSnapshot(nextSettings, 'Экспорт выполнен, но сохранить дату экспорта не удалось')
   }
 
-  async function handleImportData(file: LauneyExportFile) {
+  async function handleImportData(file: LauneyExportFile, iCloudVersion: string | null = null) {
     const imported = await importLauneyData(file)
+    setFailedBackgroundKey(null)
     const nextSpaces = fromLauneyExportSpaces(imported.spaces)
     const importedAt = new Date().toISOString()
     const nextSettings = sanitizeAppSettings({
@@ -1473,6 +1563,8 @@ export function Shell({
       syncMeta: {
         lastExportAt: appSettings.syncMeta.lastExportAt,
         lastImportAt: importedAt,
+        iCloudEnabled: iCloudVersion ? true : imported.settings.syncMeta.iCloudEnabled,
+        lastICloudSyncAt: iCloudVersion ?? imported.settings.syncMeta.lastICloudSyncAt,
       },
     })
     const nextActiveSpaceId = imported.activeSpaceId || nextSpaces[0]?.id || 'main'
@@ -1487,7 +1579,190 @@ export function Shell({
     if (imported.warnings && imported.warnings.length > 0) {
       showToast('warning', 'Импорт завершён с предупреждениями')
     }
+
+    return nextSettings
   }
+
+  async function handleICloudSync(enabled: boolean) {
+    if (!enabled) {
+      await persistSettingsSnapshot(
+        sanitizeAppSettings({
+          ...appSettings,
+          syncMeta: { ...appSettings.syncMeta, iCloudEnabled: false },
+        }),
+        'Не удалось сохранить настройку iCloud',
+      )
+      return
+    }
+
+    const selection = await selectICloudDriveFolder()
+    if (!selection.enabled) return
+    if (selection.updatedAt) {
+      await handleICloudRestore()
+      return
+    }
+    const activeSpaceId = localSpaces[currentSpaceIndex]?.id ?? localSpaces[0]?.id ?? 'main'
+    const status = await pushLauneyDataToICloud({
+      spaces: toLauneyExportSpaces(localSpaces),
+      activeSpaceId,
+      settings: appSettings,
+    })
+    const nextSettings = sanitizeAppSettings({
+      ...appSettings,
+      syncMeta: {
+        ...appSettings.syncMeta,
+        iCloudEnabled: true,
+        lastICloudSyncAt: status.updatedAt ?? new Date().toISOString(),
+      },
+    })
+    await persistSettingsSnapshot(nextSettings, 'Данные отправлены в iCloud, но настройку не удалось сохранить')
+    rememberICloudDriveVersion(status.updatedAt)
+  }
+
+  async function handleICloudRestore() {
+    const { file, updatedAt } = await pullLauneyDataFromICloud()
+    await applyICloudDriveUpdate(file, updatedAt ?? file.exportedAt)
+    setICloudDriveState('current')
+  }
+
+  async function handleICloudUpload() {
+    const activeSpaceId = localSpaces[currentSpaceIndex]?.id ?? localSpaces[0]?.id ?? 'main'
+    const status = await pushLauneyDataToICloud({
+      spaces: toLauneyExportSpaces(localSpaces),
+      activeSpaceId,
+      settings: appSettings,
+    })
+    const nextSettings = sanitizeAppSettings({
+      ...appSettings,
+      syncMeta: { ...appSettings.syncMeta, iCloudEnabled: true, lastICloudSyncAt: status.updatedAt ?? new Date().toISOString() },
+    })
+    await persistSettingsSnapshot(nextSettings, 'Данные выгружены в iCloud, но дату синхронизации сохранить не удалось')
+    rememberICloudDriveVersion(status.updatedAt)
+    setICloudDriveState('current')
+  }
+
+  async function handleICloudChangeFolder() {
+    // Selecting another location never imports its contents implicitly.
+    // The user chooses “Загрузить” separately if that is what they want.
+    await selectICloudDriveFolder()
+  }
+
+  async function applyICloudDriveUpdate(file: LauneyExportFile, version: string) {
+    suppressICloudDrivePushUntilRef.current = Date.now() + 3_000
+    await handleImportData(file, version)
+    rememberICloudDriveVersion(version)
+  }
+
+  async function rejectICloudDriveUpdate() {
+    if (!pendingICloudDriveUpdate) return
+    suppressICloudDrivePushUntilRef.current = Date.now() + 1_500
+    const nextSettings = sanitizeAppSettings({
+      ...appSettings,
+      syncMeta: {
+        ...appSettings.syncMeta,
+        lastICloudSyncAt: pendingICloudDriveUpdate.version,
+      },
+    })
+    setPendingICloudDriveUpdate(null)
+    await persistSettingsSnapshot(nextSettings, 'Не удалось сохранить решение по синхронизации')
+    rememberICloudDriveVersion(pendingICloudDriveUpdate.version)
+  }
+
+  async function acceptICloudDriveUpdate() {
+    if (!pendingICloudDriveUpdate) return
+    const { file, version } = pendingICloudDriveUpdate
+    setPendingICloudDriveUpdate(null)
+    await applyICloudDriveUpdate(file, version)
+    showToast('success', 'Изменения пространств применены')
+  }
+
+  async function refreshICloudDriveIfNeeded() {
+    if (!appSettings.syncMeta.iCloudEnabled || pendingICloudDriveUpdate) return
+
+    const { file, updatedAt } = await pullLauneyDataFromICloud()
+    const remoteVersion = updatedAt ?? file.exportedAt
+    const acknowledgedVersion = readAcknowledgedICloudDriveVersion() ?? appSettings.syncMeta.lastICloudSyncAt
+    if (!remoteVersion || remoteVersion === acknowledgedVersion) return
+
+    // Migration from builds that acknowledged `exportedAt` instead of the
+    // file revision: the same export has already been handled, so convert the
+    // stored marker silently rather than showing a false update notification.
+    if (acknowledgedVersion === file.exportedAt || appSettings.syncMeta.lastICloudSyncAt === file.exportedAt) {
+      rememberICloudDriveVersion(remoteVersion)
+      return
+    }
+
+    setPendingICloudDriveUpdate({ file, version: remoteVersion })
+    setICloudDriveState('remoteChanges')
+  }
+
+  useEffect(() => {
+    if (!areSpacesHydrated || !appSettings.syncMeta.iCloudEnabled) return
+
+    if (Date.now() < suppressICloudDrivePushUntilRef.current) {
+      return
+    }
+
+    // Loading IndexedDB and settings must never overwrite the iCloud Drive
+    // workspace. The first write is only scheduled after an actual local edit.
+    if (!didStartICloudDriveAutoPushRef.current) {
+      didStartICloudDriveAutoPushRef.current = true
+      setICloudDriveState('current')
+      return
+    }
+
+    setICloudDriveState('localChanges')
+
+    const activeSpaceId = localSpaces[currentSpaceIndex]?.id ?? localSpaces[0]?.id ?? 'main'
+    const timer = window.setTimeout(() => {
+      void pushLauneyDataToICloud({
+        spaces: toLauneyExportSpaces(localSpaces),
+        activeSpaceId,
+        settings: appSettings,
+      }).then((status) => {
+        suppressICloudDrivePushUntilRef.current = Date.now() + 1_500
+        const nextSettings = sanitizeAppSettings({
+          ...appSettings,
+          syncMeta: {
+            ...appSettings.syncMeta,
+            lastICloudSyncAt: status.updatedAt ?? new Date().toISOString(),
+          },
+        })
+        void persistSettingsSnapshot(nextSettings, 'Данные синхронизированы, но дату синхронизации сохранить не удалось')
+        rememberICloudDriveVersion(status.updatedAt)
+        setICloudDriveState('current')
+      }).catch(() => {
+        // The next local change retries the upload without interrupting the UI.
+        setICloudDriveState('error')
+      })
+    }, 1200)
+
+    return () => window.clearTimeout(timer)
+  }, [appSettings, areSpacesHydrated, currentSpaceIndex, localSpaces])
+
+  useEffect(() => {
+    if (!appSettings.syncMeta.iCloudEnabled) setICloudDriveState('inactive')
+  }, [appSettings.syncMeta.iCloudEnabled])
+
+  useEffect(() => {
+    if (!areSpacesHydrated || !appSettings.syncMeta.iCloudEnabled || didCheckICloudDriveOnLaunchRef.current) return
+    didCheckICloudDriveOnLaunchRef.current = true
+
+    void refreshICloudDriveIfNeeded()
+      .catch(() => {
+        // A missing remote workspace is normal on the first device.
+      })
+  }, [appSettings.syncMeta.iCloudEnabled, appSettings.syncMeta.lastICloudSyncAt, areSpacesHydrated, pendingICloudDriveUpdate])
+
+  useEffect(() => {
+    if (!appSettings.syncMeta.iCloudEnabled) return
+    const interval = window.setInterval(() => {
+      void refreshICloudDriveIfNeeded().catch(() => {
+        // iCloud Drive can be briefly unavailable while macOS syncs the file.
+      })
+    }, 3 * 60 * 1000)
+    return () => window.clearInterval(interval)
+  }, [appSettings.syncMeta.iCloudEnabled, appSettings.syncMeta.lastICloudSyncAt, pendingICloudDriveUpdate])
 
   function getBoundedOffset(offset: number) {
     const isAtFirst = currentSpaceIndex === 0
@@ -1662,7 +1937,10 @@ export function Shell({
     ? 'none'
     : `transform ${isReducedMotion ? 120 : 480}ms cubic-bezier(0.22, 1, 0.36, 1)`
   const wallpaperBlurPx = Math.round((previewSettings.backgroundBlur / 100) * 28)
-  const wallpaperScale = 1 + wallpaperBlurPx / 100
+  const activeWallpaperBlurPx = isViewportModalOpen
+    ? Math.max(wallpaperBlurPx, 20)
+    : folderModalState.isOpen ? Math.max(wallpaperBlurPx, 16) : wallpaperBlurPx
+  const wallpaperScale = 1 + Math.max(wallpaperBlurPx, 20) / 100
   const wallpaperDimOpacity = (previewSettings.backgroundDim / 100) * 0.65
 
   return (
@@ -1677,29 +1955,49 @@ export function Shell({
       }
     >
       <div
-        className={isImageBackground(background) ? 'wallpaper wallpaper-custom-image' : 'wallpaper'}
+        className={`wallpaper wallpaper-default-flow ${isImageBackground(background) || isVideoBackground(background) ? 'has-custom-media' : ''}`}
         style={
           {
-            ...(isImageBackground(background) ? { backgroundImage: `url("${background.value}")` } : undefined),
-            '--wallpaper-blur': `${wallpaperBlurPx}px`,
+            '--wallpaper-blur': `${activeWallpaperBlurPx}px`,
+            '--wallpaper-configured-blur': `${wallpaperBlurPx}px`,
             '--wallpaper-scale': wallpaperScale,
             '--wallpaper-dim': wallpaperDimOpacity,
           } as React.CSSProperties
         }
       >
-        {isVideoBackground(background) ? (
-          <video
-            className="wallpaper-video"
-            src={background.value}
-            autoPlay
-            muted
-            loop
-            playsInline
+        {background.type === 'default' ? (
+          ENABLE_DYNAMIC_WALLPAPER_EXPERIMENT ? (
+            <FlowingGradientBackground
+              colors={LAUNEY_FLOW_COLORS}
+              isAnimated={previewSettings.dynamicBackground && !isAnyOverlayOpen}
+            />
+          ) : (
+            <div className="wallpaper-static-gradient" aria-hidden="true" />
+          )
+        ) : null}
+        {isImageBackground(background) ? (
+          <div
+            className={isBackgroundVisualReady ? 'wallpaper-media wallpaper-custom-image is-ready' : 'wallpaper-media wallpaper-custom-image'}
+            style={{ backgroundImage: `url("${background.value}")` }}
           />
         ) : null}
+        {isVideoBackground(background) ? (
+          <div className={isBackgroundVisualReady ? 'wallpaper-media wallpaper-video-background is-ready' : 'wallpaper-media wallpaper-video-background'}>
+            <video
+              className="wallpaper-video"
+              src={background.value}
+              autoPlay
+              muted
+              loop
+              playsInline
+              onLoadedData={() => setReadyBackgroundKey(backgroundLoadKey)}
+              onError={() => setFailedBackgroundKey(backgroundLoadKey)}
+            />
+          </div>
+        ) : null}
       </div>
-      <section className="home-screen">
-        <Header weatherLocation={appSettings.weatherLocation} />
+      <section className={["home-screen", isViewportModalOpen ? "is-modal-blurred" : "", folderModalState.isOpen ? "is-folder-visible" : ""].filter(Boolean).join(" ")}>
+        <Header weatherLocation={appSettings.weatherLocation} timeZone={appSettings.timeZone} language={appSettings.language} />
         <SearchField
           shouldAutoFocus={autoFocusSearch}
           searchEngine={appSettings.searchEngine}
@@ -1707,7 +2005,7 @@ export function Shell({
           onArrowNavigate={switchSpaceByOffset}
         />
         <section
-          className={activeSpace.tiles.length === 0 ? 'space-heading is-empty-space' : 'space-heading'}
+          className={['space-heading', activeSpace.tiles.length === 0 ? 'is-empty-space' : '', folderModalState.isOpen ? 'is-folder-open' : ''].filter(Boolean).join(' ')}
           aria-live="polite"
         >
           <div className={isSpaceTitleEditing ? 'space-title-wrap is-editing' : 'space-title-wrap'}>
@@ -1717,14 +2015,10 @@ export function Shell({
             >
               <h1
                 key={activeSpace.id}
-                ref={spaceTitleRef}
                 className={isReducedMotion ? 'space-title-text no-motion' : 'space-title-text'}
               >
                 {activeSpace.title}
               </h1>
-              <div className="space-action-wrap" ref={actionBarWrapRef}>
-                <ActionBar onOpenSpaceMenu={handleOpenSpaceMenu} />
-              </div>
             </div>
             <div
               className={isSpaceTitleEditing ? 'space-title-editor is-editing' : 'space-title-editor'}
@@ -1747,38 +2041,26 @@ export function Shell({
             </div>
           </div>
           <div className="space-heading-controls">
-            <button
-              ref={editModeButtonRef}
-              type="button"
-              className={isSpaceTitleEditing ? 'space-edit-button is-active' : 'space-edit-button'}
-              onClick={toggleSpaceTitleEditMode}
-            >
-              <GlowSwap
-                as="span"
-                swapKey={isSpaceTitleEditing ? 'save' : 'edit'}
-                className="space-edit-label"
-                intensity="soft"
-                presenceMode="popLayout"
-              >
-                {isSpaceTitleEditing ? 'Сохранить' : 'Редактировать'}
-              </GlowSwap>
-            </button>
-            <button
-              type="button"
-              className="space-settings-button"
-              aria-label="Открыть настройки"
-              onClick={() => openSettingsPanel()}
-            >
-              <GearSix size={16} weight="fill" />
-            </button>
+            {isSpaceTitleEditing ? (
+              <button ref={editModeButtonRef} type="button" className="space-edit-button is-active" onClick={toggleSpaceTitleEditMode}>
+                Сохранить
+              </button>
+            ) : null}
+            {localSpaces.length > 1 ? (
+              <SpaceDots total={localSpaces.length} activeIndex={currentSpaceIndex} onSelect={switchToSpaceByIndex} />
+            ) : (
+              <nav className="space-dots" aria-label="Пространства">
+                <button type="button" className="space-dot is-active" aria-label="Текущее пространство" />
+              </nav>
+            )}
           </div>
         </section>
         <section
-          className={
-            activeSpace.tiles.length === 0
-              ? 'spaces-pager-viewport is-empty-space'
-              : 'spaces-pager-viewport'
-          }
+          className={[
+            'spaces-pager-viewport',
+            activeSpace.tiles.length === 0 ? 'is-empty-space' : '',
+            folderModalState.isOpen ? 'is-folder-open' : '',
+          ].filter(Boolean).join(' ')}
           onPointerDown={handlePagerPointerDown}
           onPointerMove={handlePagerPointerMove}
           onPointerUp={handlePagerPointerEnd}
@@ -1803,6 +2085,8 @@ export function Shell({
                   <TilesScrollArea isEmpty={space.tiles.length === 0}>
                     <TileGrid
                       tiles={space.tiles}
+                      openFolderId={folderModalState.folderId}
+                      isHydrated={areSpacesHydrated}
                       onAddUrl={openAddUrlModal}
                       onUrlContextMenu={(tile, x, y) => handleUrlContextMenu(tile, x, y)}
                       onFolderContextMenu={handleFolderContextMenu}
@@ -1833,42 +2117,26 @@ export function Shell({
             ))}
           </div>
         </section>
-        <div className="space-dots-zone">
-          <div className="space-dots-controls">
-            <button
-              className="space-side-control"
-              type="button"
-              aria-label="Редактировать порядок пространств"
-              onClick={openEditSpacesModal}
-            >
-              <PencilSimple size={14} weight="fill" />
-            </button>
-            {localSpaces.length > 1 ? (
-              <SpaceDots
-                total={localSpaces.length}
-                activeIndex={currentSpaceIndex}
-                onSelect={switchToSpaceByIndex}
-              />
-            ) : (
-              <nav className="space-dots" aria-label="Пространства">
-                <button type="button" className="space-dot is-active" aria-label="Текущее пространство" />
-              </nav>
-            )}
-            <button className="space-side-control" type="button" aria-label="Создать пространство" onClick={openCreateSpaceModal}>
-              <Plus size={15} weight="bold" />
-            </button>
-          </div>
-        </div>
       </section>
+      <div className={["home-corner-controls", isViewportModalOpen ? "is-modal-blurred" : "", folderModalState.isOpen ? "is-folder-visible" : ""].filter(Boolean).join(" ")}>
+        <button type="button" className="home-corner-button" aria-label="Открыть настройки" onClick={() => openSettingsPanel()}>
+          <GearSix size={20} weight="regular" />
+        </button>
+        <span className="home-corner-divider" />
+        <button type="button" className="home-corner-button" aria-label="Управление пространствами" onClick={openEditSpacesModal}>
+          <SquaresFour size={20} weight="regular" />
+        </button>
+      </div>
       {spaceMenu ? (
         <SpaceMenu
           x={spaceMenu.x}
           y={spaceMenu.y}
           canDeleteSpace={localSpaces.length > 1}
-          showDeleteSpace={spaceMenu.source === 'action-bar'}
+          showDeleteSpace={false}
           onAddUrl={openAddUrlModal}
           onCreateFolder={openCreateFolderModal}
           onChangeBackground={openBackgroundModal}
+          onEditSpace={() => { setSpaceMenu(null); toggleSpaceTitleEditMode() }}
           onOpenWhatsNew={openWhatsNewModal}
           onDeleteSpace={openDeleteSpaceModal}
         />
@@ -1881,7 +2149,7 @@ export function Shell({
           activeSpaceId={activeSpace.id}
           onEdit={() => openEditUrlModal(urlMenu.tile)}
           onMoveToSpace={handleMoveUrlToSpace}
-          onRemoveFromFolder={urlMenu.folderId ? () => handleMoveUrlToSpace(activeSpace.id) : undefined}
+          onRemoveFromFolder={urlMenu.folderId ? () => { setDeleteTarget({ tile: urlMenu.tile, folderId: urlMenu.folderId }); setUrlMenu(null) } : undefined}
           onDelete={() => {
             setDeleteTarget({ tile: urlMenu.tile, folderId: urlMenu.folderId })
             setUrlMenu(null)
@@ -1895,6 +2163,7 @@ export function Shell({
           spaces={localSpaces}
           activeSpaceId={activeSpace.id}
           onEdit={openEditFolderModal}
+          onAdd={folderModalState.isOpen && folderModalState.folderId === folderMenu.tile.id ? openAddToFolderModal : undefined}
           onMoveToSpace={handleMoveFolderToSpace}
           onDelete={openDeleteFolderModal}
           editLabel={
@@ -1910,6 +2179,8 @@ export function Shell({
         sourceRect={folderModalState.sourceRect}
         onClose={closeFolderModal}
         onExitComplete={handleFolderModalExitComplete}
+        suspendShortcuts={folderBuilderModal.isOpen || isFolderHiddenForBuilder}
+        isTemporarilyHidden={isFolderHiddenForBuilder}
         onSurfaceClick={() => {
           setUrlMenu(null)
           setFolderMenu(null)
@@ -1961,6 +2232,7 @@ export function Shell({
                 icon: urlModal.tile.icon,
                 addFrame: urlModal.tile.addFrame ?? true,
                 iconCustomization: urlModal.tile.iconCustomization,
+                appStoreBundleId: urlModal.tile.appStoreBundleId,
               }
             : undefined
         }
@@ -1969,6 +2241,7 @@ export function Shell({
       />
       <DeleteUrlModal
         isOpen={Boolean(deleteTarget)}
+        isFolderItem={Boolean(deleteTarget?.folderId)}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={handleDeleteUrl}
       />
@@ -1991,6 +2264,7 @@ export function Shell({
       />
       <CreateFolderModal
         isOpen={folderBuilderModal.isOpen}
+        onExitComplete={() => setIsFolderHiddenForBuilder(false)}
         mode={folderBuilderModal.mode}
         spaces={localSpaces}
         editingFolderTitle={editingFolder?.title}
@@ -2003,7 +2277,7 @@ export function Shell({
         }
         onSubmit={handleSubmitFolder}
       />
-      <PersistentModalBackdrop isOpen={isSettingsOpen || isReleaseChangelogOpen} />
+      <PersistentModalBackdrop isOpen={isSettingsOpen || isReleaseChangelogOpen} showSettingsGlass={isSettingsOpen && !isReleaseChangelogOpen && !isBackgroundModalOpen} />
       {!isReleaseChangelogOpen && !isBackgroundModalOpen ? (
         <SettingsWindow
           isOpen={isSettingsOpen}
@@ -2015,11 +2289,14 @@ export function Shell({
           onNotify={showToast}
           onNotifySuccess={(text) => showToast('success', text)}
           onExport={handleExportData}
-          onImport={handleImportData}
-          onOpenWhatsNew={() => {
-            closeSettingsPanel()
-            setIsReleaseChangelogOpen(true)
+          onImport={async (file) => {
+            await handleImportData(file)
           }}
+          onICloudSync={handleICloudSync}
+          onICloudRestore={handleICloudRestore}
+          onICloudUpload={handleICloudUpload}
+          onICloudChangeFolder={handleICloudChangeFolder}
+          iCloudDriveState={iCloudDriveState}
         />
       ) : null}
       <ReleaseChangelogModal
@@ -2040,7 +2317,19 @@ export function Shell({
         spaces={localSpaces}
         onClose={() => setIsEditSpacesModalOpen(false)}
         onSave={handleSaveSpacesOrder}
+        onCreate={() => { setIsEditSpacesModalOpen(false); openCreateSpaceModal() }}
       />
+      {pendingICloudDriveUpdate ? (
+        <ModalPortal>
+          <aside className="icloud-drive-update-notice" aria-live="polite">
+            <p>В iCloud Drive появились изменения пространств. Применить их?</p>
+            <div className="icloud-drive-update-actions">
+              <button type="button" onClick={() => void rejectICloudDriveUpdate()}>Отказаться</button>
+              <button type="button" onClick={() => void acceptICloudDriveUpdate()}>Применить</button>
+            </div>
+          </aside>
+        </ModalPortal>
+      ) : null}
       <Toast message={toast} />
     </main>
   )
@@ -2247,6 +2536,7 @@ function getUpdatedTiles(
     icon: icon ?? getTileFallbackIcon(payload.title),
     addFrame: payload.addFrame,
     iconCustomization: payload.iconCustomization,
+    appStoreBundleId: payload.appStoreBundleId,
     restoreOrigin: currentTile?.restoreOrigin,
   }
 
@@ -2587,6 +2877,25 @@ function mergeSettingsSyncMeta(primary: AppSettings, fallback?: Partial<AppSetti
     syncMeta: {
       lastExportAt: primary.syncMeta.lastExportAt ?? fallback?.syncMeta?.lastExportAt ?? null,
       lastImportAt: primary.syncMeta.lastImportAt ?? fallback?.syncMeta?.lastImportAt ?? null,
+      iCloudEnabled: primary.syncMeta.iCloudEnabled || fallback?.syncMeta?.iCloudEnabled === true,
+      lastICloudSyncAt: primary.syncMeta.lastICloudSyncAt ?? fallback?.syncMeta?.lastICloudSyncAt ?? null,
     },
   })
+}
+
+function readAcknowledgedICloudDriveVersion() {
+  try {
+    return window.localStorage.getItem(ICLOUD_DRIVE_ACKNOWLEDGED_VERSION_KEY)
+  } catch {
+    return null
+  }
+}
+
+function rememberICloudDriveVersion(version: string | null | undefined) {
+  if (!version) return
+  try {
+    window.localStorage.setItem(ICLOUD_DRIVE_ACKNOWLEDGED_VERSION_KEY, version)
+  } catch {
+    // A missed acknowledgement is safe: the normal settings metadata still backs it up.
+  }
 }

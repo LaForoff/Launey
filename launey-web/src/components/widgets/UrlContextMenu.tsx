@@ -129,7 +129,7 @@ export function UrlContextMenu({
           </span>
         </button>
       ) : null}
-      <div className="context-menu-separator" />
+      {!onRemoveFromFolder ? <><div className="context-menu-separator" />
       <button className="context-menu-item context-menu-item-danger" type="button" onClick={onDelete}>
         <span className="context-menu-item-content">
           <span className="context-menu-icon">
@@ -137,7 +137,7 @@ export function UrlContextMenu({
           </span>
           Удалить
         </span>
-      </button>
+      </button></> : null}
     </motion.div>,
     document.body,
   )

@@ -52,7 +52,7 @@ export type WhatsNewPageData =
     }
 
 export const WHATS_NEW_INTRO_PAGE: WhatsNewPageData = {
-  id: 'intro-0-1-5',
+  id: 'intro-0-1-5-1',
   type: 'intro',
   intro: {
     version: '0.1.5',
@@ -66,7 +66,7 @@ export const WHATS_NEW_INTRO_PAGE: WhatsNewPageData = {
 }
 
 export const WHATS_NEW_FOLDERS_STEP: WhatsNewPageData = {
-  id: 'folders-0-1-5',
+  id: 'folders-0-1-5-1',
   type: 'step',
   step: {
     version: '0.1.5',
@@ -84,7 +84,7 @@ export const WHATS_NEW_FOLDERS_STEP: WhatsNewPageData = {
 export const WHATS_NEW_STEP_PAGES = [WHATS_NEW_FOLDERS_STEP]
 
 export const WHATS_NEW_OUTRO_PAGE: WhatsNewPageData = {
-  id: 'outro-0-1-5',
+  id: 'outro-0-1-5-1',
   type: 'outro',
   outro: {
     version: '0.1.5',

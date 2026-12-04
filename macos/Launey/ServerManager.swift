@@ -86,11 +86,6 @@ final class ServerManager: ObservableObject {
 
         status = .starting
 
-        guard startServer() else {
-            status = .error
-            return false
-        }
-
         for attempt in 1...maximumAttempts {
             if await isServerAvailable() {
                 print("[Launey] Server became available after \(attempt) check(s)")
@@ -98,13 +93,20 @@ final class ServerManager: ObservableObject {
                 return true
             }
 
+            if shouldAttemptServerStart {
+                if startServer() {
+                    print("[Launey] Local server listener started on attempt \(attempt)")
+                } else {
+                    print("[Launey] Local server start attempt \(attempt) failed; retrying")
+                }
+            }
+
             if let serverProcess, !serverProcess.isRunning {
                 print(
                     "[Launey] Server process exited before startup completed. "
                     + "Exit status: \(serverProcess.terminationStatus)"
                 )
-                status = .error
-                return false
+                self.serverProcess = nil
             }
 
             try? await ContinuousClock().sleep(for: retryDelay)
@@ -117,6 +119,15 @@ final class ServerManager: ObservableObject {
         )
         status = .error
         return false
+    }
+
+    private var shouldAttemptServerStart: Bool {
+        switch Self.runtimeMode {
+        case .dev:
+            serverProcess?.isRunning != true
+        case .production:
+            productionServer == nil
+        }
     }
 
     private func startServer() -> Bool {

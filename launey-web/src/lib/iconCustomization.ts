@@ -21,7 +21,7 @@ export function normalizeIconCustomization(value: Partial<IconCustomization> | u
   return {
     version: ICON_CUSTOMIZATION_VERSION,
     scale: hasCompatibleScale
-      ? clampNumber(value?.scale, 50, 120, DEFAULT_ICON_CUSTOMIZATION.scale)
+      ? clampNumber(value?.scale, 20, 120, DEFAULT_ICON_CUSTOMIZATION.scale)
       : DEFAULT_ICON_CUSTOMIZATION.scale,
     hasBackground: value?.hasBackground ?? DEFAULT_ICON_CUSTOMIZATION.hasBackground,
     backgroundColor: normalizeHexColor(value?.backgroundColor) ?? DEFAULT_ICON_CUSTOMIZATION.backgroundColor,

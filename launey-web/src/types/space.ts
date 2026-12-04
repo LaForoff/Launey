@@ -19,6 +19,7 @@ export interface UrlTile extends BaseTile {
   href: string
   addFrame?: boolean
   iconCustomization?: IconCustomization
+  appStoreBundleId?: string
   restoreOrigin?: {
     spaceId: string
     tileIndex: number

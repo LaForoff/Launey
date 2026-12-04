@@ -27,32 +27,6 @@ interface AppStoreSearchPayload {
   error?: string
 }
 
-interface SiteIconResult {
-  id: string
-  type: 'apple-touch-icon' | 'manifest' | 'og-image' | 'favicon' | 'google-favicon' | 'generated'
-  url: string
-  previewUrl: string
-  source: string
-  score: number
-}
-
-interface SiteIconSearchPayload {
-  ok: boolean
-  candidates?: SiteIconResult[]
-  error?: string
-}
-
-type GlobalSearchState = {
-  status: 'idle' | 'loading' | 'success' | 'empty' | 'error'
-  results: SiteIconResult[]
-}
-
-const GLOBAL_SITE_ICONS_CACHE_TTL_MS = 1000 * 60 * 30
-const MINIMUM_GLOBAL_ICON_SIZE = 64
-const MINIMUM_GLOBAL_ICON_ASPECT_RATIO = 0.75
-const MAXIMUM_GLOBAL_ICON_ASPECT_RATIO = 1.33
-const globalSiteIconsCache = new Map<string, { expiresAt: number; state: GlobalSearchState }>()
-
 interface IconSettingsResult {
   iconUrl?: string
   iconFile?: File
@@ -102,7 +76,6 @@ interface IconSettingsModalContentProps {
 
 function IconSettingsModalContent({
   title,
-  url,
   initialIcon,
   onClose,
   onSave,
@@ -119,16 +92,6 @@ function IconSettingsModalContent({
     us: { status: 'idle', results: [] },
     ru: { status: 'idle', results: [] },
   })
-  const [globalState, setGlobalState] = useState<{
-    status: 'idle' | 'loading' | 'success' | 'empty' | 'error'
-    results: SiteIconResult[]
-  }>({
-    status: 'idle',
-    results: [],
-  })
-  const [validGlobalResultIds, setValidGlobalResultIds] = useState<Set<string>>(() => new Set())
-  const [rejectedGlobalResultIds, setRejectedGlobalResultIds] = useState<Set<string>>(() => new Set())
-  const globalQueryRef = useRef<string>('')
   const [selectedIconUrl, setSelectedIconUrl] = useState<string | undefined>(
     initialIcon && /^https?:\/\//i.test(initialIcon) ? initialIcon : undefined,
   )
@@ -138,15 +101,10 @@ function IconSettingsModalContent({
   const requestIdRef = useRef(0)
 
   const trimmedTitle = searchTitle.trim()
-  const trimmedUrl = url.trim()
   const selectedCountryState =
-    trimmedTitle.length >= 2 ? searchStateByCountry[country] : { status: 'idle' as const, results: [] }
+    trimmedTitle.length >= 1 ? searchStateByCountry[country] : { status: 'idle' as const, results: [] }
   const hasSelection = Boolean(selectedIconUrl || selectedIconFile)
-  const visibleGlobalResults = globalState.results.filter((result) => !rejectedGlobalResultIds.has(result.id))
-  const validatedGlobalResults = visibleGlobalResults.filter((result) => validGlobalResultIds.has(result.id))
-  const isValidatingGlobalResults =
-    globalState.status === 'success' &&
-    validGlobalResultIds.size + rejectedGlobalResultIds.size < globalState.results.length
+  const canSave = activeTab !== 'global' && hasSelection
 
   const sortedResults = useMemo(
     () => [...selectedCountryState.results].sort((first, second) => second.score - first.score),
@@ -166,7 +124,7 @@ function IconSettingsModalContent({
       return
     }
 
-    if (trimmedTitle.length < 2) {
+    if (trimmedTitle.length < 1) {
       requestIdRef.current += 1
       return
     }
@@ -175,6 +133,12 @@ function IconSettingsModalContent({
     const requestId = requestIdRef.current
     const abortController = new AbortController()
     const searchTimer = window.setTimeout(() => {
+      let didTimeout = false
+      const requestTimeout = window.setTimeout(() => {
+        didTimeout = true
+        abortController.abort()
+      }, 13_000)
+
       setSearchStateByCountry((current) => ({
         ...current,
         [country]: { status: 'loading', results: [] },
@@ -205,7 +169,7 @@ function IconSettingsModalContent({
         }))
       })
       .catch(() => {
-        if (requestId !== requestIdRef.current || abortController.signal.aborted) {
+        if (requestId !== requestIdRef.current || (abortController.signal.aborted && !didTimeout)) {
           return
         }
 
@@ -217,6 +181,7 @@ function IconSettingsModalContent({
           },
         }))
       })
+      .finally(() => window.clearTimeout(requestTimeout))
     }, 250)
 
     return () => {
@@ -224,73 +189,6 @@ function IconSettingsModalContent({
       abortController.abort()
     }
   }, [activeTab, country, trimmedTitle])
-
-  useEffect(() => {
-    if (activeTab !== 'global') {
-      return
-    }
-
-    if (!trimmedUrl) {
-      setGlobalState({ status: 'idle', results: [] })
-      return
-    }
-
-    const cached = globalSiteIconsCache.get(trimmedUrl)
-    const now = Date.now()
-    if (cached && cached.expiresAt > now) {
-      setGlobalState(cached.state)
-      globalQueryRef.current = trimmedUrl
-      return
-    }
-
-    if (globalQueryRef.current === trimmedUrl && globalState.status !== 'error') {
-      return
-    }
-
-    globalQueryRef.current = trimmedUrl
-    requestIdRef.current += 1
-    const requestId = requestIdRef.current
-
-    setGlobalState({ status: 'loading', results: [] })
-    setValidGlobalResultIds(new Set())
-    setRejectedGlobalResultIds(new Set())
-
-    void fetch(`/api/site-icons?url=${encodeURIComponent(trimmedUrl)}`)
-      .then(async (response) => {
-        if (!response.ok) {
-          throw new Error('site-search-failed')
-        }
-
-        const payload = (await response.json()) as SiteIconSearchPayload
-        if (requestId !== requestIdRef.current) {
-          return
-        }
-
-        const results = payload.candidates ?? []
-        const nextState: GlobalSearchState = {
-          status: payload.ok && results.length > 0 ? 'success' : 'empty',
-          results: payload.ok ? results : [],
-        }
-        if (nextState.status === 'success') {
-          globalSiteIconsCache.set(trimmedUrl, {
-            expiresAt: Date.now() + GLOBAL_SITE_ICONS_CACHE_TTL_MS,
-            state: nextState,
-          })
-        } else {
-          globalSiteIconsCache.delete(trimmedUrl)
-        }
-        setGlobalState(nextState)
-      })
-      .catch(() => {
-        if (requestId !== requestIdRef.current) {
-          return
-        }
-
-        const failedState: GlobalSearchState = { status: 'error', results: [] }
-        globalSiteIconsCache.delete(trimmedUrl)
-        setGlobalState(failedState)
-      })
-  }, [activeTab, globalState.status, trimmedUrl])
 
   function handleCustomIconChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
@@ -307,40 +205,6 @@ function IconSettingsModalContent({
     setSelectedIconFile(file)
     setSelectedFilePreview(nextPreview)
     setSelectedIconUrl(undefined)
-  }
-
-  function handleGlobalIconLoad(result: SiteIconResult, image: HTMLImageElement) {
-    const width = image.naturalWidth
-    const height = image.naturalHeight
-    const aspectRatio = height > 0 ? width / height : 0
-    const isUsable =
-      width >= MINIMUM_GLOBAL_ICON_SIZE &&
-      height >= MINIMUM_GLOBAL_ICON_SIZE &&
-      aspectRatio >= MINIMUM_GLOBAL_ICON_ASPECT_RATIO &&
-      aspectRatio <= MAXIMUM_GLOBAL_ICON_ASPECT_RATIO
-
-    if (!isUsable) {
-      rejectGlobalIcon(result)
-      return
-    }
-
-    setValidGlobalResultIds((current) => {
-      const next = new Set(current)
-      next.add(result.id)
-      return next
-    })
-  }
-
-  function rejectGlobalIcon(result: SiteIconResult) {
-    setRejectedGlobalResultIds((current) => {
-      const next = new Set(current)
-      next.add(result.id)
-      return next
-    })
-
-    if (selectedIconUrl === result.previewUrl) {
-      setSelectedIconUrl(undefined)
-    }
   }
 
   async function handleSave() {
@@ -360,20 +224,6 @@ function IconSettingsModalContent({
     }
 
     if (selectedIconUrl) {
-      if (activeTab === 'global') {
-        const selected = globalState.results.find((item) => item.previewUrl === selectedIconUrl)
-        try {
-          await onSave({
-            iconUrl: selectedIconUrl,
-            previewSrc: selectedIconUrl,
-            iconSource: selected?.type === 'generated' ? 'generated' : 'site',
-          })
-        } finally {
-          setIsSubmitting(false)
-        }
-        return
-      }
-
       try {
         await onSave({ iconUrl: selectedIconUrl, previewSrc: selectedIconUrl, iconSource: 'appstore' })
       } finally {
@@ -437,8 +287,10 @@ function IconSettingsModalContent({
           </button>
           <button
             type="button"
-            className={activeTab === 'global' ? 'icon-settings-tab is-active' : 'icon-settings-tab'}
-            onClick={() => setActiveTab('global')}
+            className="icon-settings-tab is-disabled"
+            disabled
+            aria-disabled="true"
+            title="Скоро"
           >
             <MagnifyingGlass size={12} weight="bold" aria-hidden="true" />
             <span>Глобальный поиск</span>
@@ -465,7 +317,11 @@ function IconSettingsModalContent({
             </div>
 
             <div className="icon-settings-results">
-              {selectedCountryState.status === 'loading' || selectedCountryState.status === 'idle' ? (
+              {!trimmedTitle ? (
+                <p className="icon-results-text">Введите название для поиска</p>
+              ) : null}
+
+              {trimmedTitle && (selectedCountryState.status === 'loading' || selectedCountryState.status === 'idle') ? (
                 <>
                   <p className="icon-results-text">
                     <MagnifyingGlass size={13} weight="bold" aria-hidden="true" />
@@ -517,62 +373,7 @@ function IconSettingsModalContent({
         {activeTab === 'global' ? (
           <section className="icon-settings-appstore">
             <div className="icon-settings-results">
-              {!trimmedUrl ? (
-                <p className="icon-results-text">Добавьте URL, чтобы искать иконку сайта</p>
-              ) : null}
-
-              {trimmedUrl && (globalState.status === 'loading' || globalState.status === 'idle') ? (
-                <>
-                  <p className="icon-results-text">
-                    <MagnifyingGlass size={13} weight="bold" aria-hidden="true" />
-                    <span>Идёт поиск…</span>
-                  </p>
-                  <div className="icon-results-grid">
-                    {Array.from({ length: 15 }).map((_, index) => (
-                      <span className="icon-result-skeleton" key={`global-${index}`} />
-                    ))}
-                  </div>
-                </>
-              ) : null}
-
-              {globalState.status === 'success' ? (
-                <>
-                  <p className="icon-results-text">
-                    {isValidatingGlobalResults
-                      ? 'Проверяем качество иконок…'
-                      : `Найдено подходящих результатов: ${validatedGlobalResults.length}`}
-                  </p>
-                  <div className="icon-results-grid">
-                    {visibleGlobalResults.map((result) => (
-                      <button
-                        type="button"
-                        key={result.id}
-                        className={`${
-                          selectedIconUrl === result.previewUrl
-                            ? 'icon-result-button is-selected'
-                            : 'icon-result-button'
-                        }${validGlobalResultIds.has(result.id) ? '' : ' is-validating'}`}
-                        onClick={() => {
-                          setSelectedIconUrl(result.previewUrl)
-                          setSelectedIconFile(undefined)
-                          setSelectedFilePreview(undefined)
-                        }}
-                        title={result.source}
-                      >
-                        <img
-                          src={result.previewUrl}
-                          alt={result.source}
-                          onLoad={(event) => handleGlobalIconLoad(result, event.currentTarget)}
-                          onError={() => rejectGlobalIcon(result)}
-                        />
-                      </button>
-                    ))}
-                  </div>
-                </>
-              ) : null}
-
-              {globalState.status === 'empty' ? <p className="icon-results-text">Найдено подходящих результатов: 0</p> : null}
-              {globalState.status === 'error' ? <p className="icon-results-text">Не удалось выполнить поиск</p> : null}
+              <p className="icon-results-text">Новый глобальный поиск появится здесь позже</p>
             </div>
           </section>
         ) : null}
@@ -605,7 +406,7 @@ function IconSettingsModalContent({
           <button
             className="modal-button modal-button-primary"
             type="button"
-            disabled={!hasSelection || isSubmitting}
+            disabled={!canSave || isSubmitting}
             onClick={() => {
               void handleSave()
             }}

@@ -116,7 +116,7 @@
   width: 86px;
   height: 86px;
   place-items: center;
-  overflow: visible;
+  overflow: hidden;
   transform: translateZ(0);
   will-change: transform;
   backface-visibility: hidden;
@@ -162,7 +162,7 @@
 }
 
 .tile-icon-no-frame {
-  overflow: visible;
+  overflow: hidden;
 }
 
 .tile-icon-no-frame::before {
@@ -292,4 +292,10 @@
       opacity: 0;
     }
   }
+}
+
+@media (min-width: 761px) {
+  .tile { width: 85px; height: 102px; }
+  .tile-icon { width: 75px; height: 75px; }
+  .tile-title { top: 86px; font-size: 14px; }
 }

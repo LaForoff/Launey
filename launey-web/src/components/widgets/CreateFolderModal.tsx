@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { Check, X } from '@phosphor-icons/react'
 import { CustomizableIcon } from '../ui/CustomizableIcon'
@@ -25,6 +25,7 @@ interface CreateFolderModalProps {
   editingFolderTitle?: string
   editingFolderItems?: UrlTile[]
   onClose: () => void
+  onExitComplete?: () => void
   onSubmit: (payload: { title: string; selectedTiles: FolderSelectionRef[] }) => void
 }
 
@@ -35,13 +36,19 @@ export function CreateFolderModal({
   editingFolderTitle,
   editingFolderItems,
   onClose,
+  onExitComplete,
   onSubmit,
 }: CreateFolderModalProps) {
   const shouldReduceMotion = Boolean(useReducedMotion())
+  const [glassSize, setGlassSize] = useState({ width: 681, height: 700 })
 
   return (
     <ModalPortal>
+      <div className={`create-folder-glass-prewarm${isOpen ? ' is-visible' : ''}`} style={glassSize} aria-hidden="true" />
       <AnimatePresence>
+        {isOpen ? <motion.div className="modal-backdrop persistent-modal-backdrop modal-independent-dimmer" aria-hidden="true" {...getModalBackdropAnimation(shouldReduceMotion)} transition={{ duration: shouldReduceMotion ? 0.14 : 0.24, ease: MODAL_EASE }} /> : null}
+      </AnimatePresence>
+      <AnimatePresence onExitComplete={onExitComplete}>
         {isOpen ? (
           <CreateFolderModalContent
             key={`${mode}-${editingFolderTitle ?? 'new'}`}
@@ -52,6 +59,7 @@ export function CreateFolderModal({
             onClose={onClose}
             onSubmit={onSubmit}
             shouldReduceMotion={shouldReduceMotion}
+            onMeasure={setGlassSize}
           />
         ) : null}
       </AnimatePresence>
@@ -67,6 +75,7 @@ interface CreateFolderModalContentProps {
   onClose: () => void
   onSubmit: (payload: { title: string; selectedTiles: FolderSelectionRef[] }) => void
   shouldReduceMotion: boolean
+  onMeasure: (size: { width: number; height: number }) => void
 }
 
 function CreateFolderModalContent({
@@ -77,7 +86,18 @@ function CreateFolderModalContent({
   onClose,
   onSubmit,
   shouldReduceMotion,
+  onMeasure,
 }: CreateFolderModalContentProps) {
+  const modalRef = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const modal = modalRef.current
+    if (!modal) return
+    const measure = () => onMeasure({ width: modal.offsetWidth, height: modal.offsetHeight })
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(modal)
+    return () => observer.disconnect()
+  }, [onMeasure])
   const titleId = useId()
   const defaultTitle = mode === 'edit' ? editingFolderTitle?.trim() || 'Новая папка' : 'Новая папка'
   const initialSelectedIds = useMemo(
@@ -128,12 +148,13 @@ function CreateFolderModalContent({
 
   return (
     <motion.div
-      className="modal-backdrop modal-backdrop-strong"
+      className="modal-backdrop modal-backdrop-strong create-folder-backdrop"
       role="presentation"
       {...getModalBackdropAnimation(shouldReduceMotion)}
       transition={{ duration: shouldReduceMotion ? 0.18 : 0.26, ease: MODAL_EASE }}
     >
       <motion.section
+        ref={modalRef}
         className="add-url-modal create-folder-modal"
         aria-labelledby={titleId}
         {...getCenteredModalAnimation(shouldReduceMotion)}
@@ -251,7 +272,6 @@ function SelectableUrlCard({ tile, isSelected, onToggle }: SelectableUrlCardProp
         contentFit="contain"
         src={icon.type === 'image' ? icon.value : textIconDataUrl ?? ''}
         customization={tile.iconCustomization}
-        showInlineBorder={tile.addFrame !== false}
         alt=""
         loading="eager"
         decoding="async"

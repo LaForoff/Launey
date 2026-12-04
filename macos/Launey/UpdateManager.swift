@@ -14,6 +14,7 @@ final class UpdateManager: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDe
 
     private override init() {
         super.init()
+        UserDefaults.standard.removeObject(forKey: "LauneyAvailableUpdateVersion")
         updaterController = SPUStandardUpdaterController(
             startingUpdater: true,
             updaterDelegate: self,
@@ -28,11 +29,20 @@ final class UpdateManager: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDe
 
     nonisolated static func updateCheckStatus() -> [String: String] {
         let isChecking = UserDefaults.standard.bool(forKey: "LauneyUpdateCheckInProgress")
-        return ["checking": isChecking ? "true" : "false"]
+        let version = UserDefaults.standard.string(forKey: "LauneyAvailableUpdateVersion") ?? ""
+        return ["checking": isChecking ? "true" : "false", "availableVersion": version]
+    }
+
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        UserDefaults.standard.set(item.displayVersionString, forKey: "LauneyAvailableUpdateVersion")
     }
 
     func standardUserDriverWillFinishUpdateSession() {
         setCheckingForUpdates(false)
+    }
+
+    func standardUserDriverShouldShowVersionHistory(for appcastItem: SUAppcastItem) -> Bool {
+        false
     }
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
