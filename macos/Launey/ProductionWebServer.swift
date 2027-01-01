@@ -2606,6 +2606,12 @@ final class ProductionWebServer {
                 "addFrame": payload["addFrame"] as? Bool ?? true,
             ]
 
+            if let accent = payload["accent"] as? String {
+                item["accent"] = accent
+            }
+            if let bundleId = payload["appStoreBundleId"] as? String {
+                item["appStoreBundleId"] = bundleId
+            }
             if let customization = sanitizeIconCustomization(payload["iconCustomization"]) {
                 item["iconCustomization"] = customization
             }
@@ -2624,13 +2630,17 @@ final class ProductionWebServer {
                 return item
             }
 
-            return [
+            var folder: [String: Any] = [
                 "type": "folder",
                 "id": id,
                 "title": title,
                 "icon": payload["icon"] as? String ?? "",
                 "items": items,
             ]
+            if let accent = payload["accent"] as? String {
+                folder["accent"] = accent
+            }
+            return folder
         }
 
         return nil
@@ -2775,6 +2785,12 @@ final class ProductionWebServer {
                 "addFrame": payload["addFrame"] as? Bool ?? true,
             ]
 
+            if let accent = payload["accent"] as? String {
+                item["accent"] = accent
+            }
+            if let bundleId = payload["appStoreBundleId"] as? String {
+                item["appStoreBundleId"] = bundleId
+            }
             if let customization = sanitizeIconCustomization(payload["iconCustomization"]) {
                 item["iconCustomization"] = customization
             }
@@ -2803,13 +2819,17 @@ final class ProductionWebServer {
                 return item
             }
 
-            return [
+            var folder: [String: Any] = [
                 "type": "folder",
                 "id": id,
                 "title": title,
                 "icon": icon,
                 "items": items,
             ]
+            if let accent = payload["accent"] as? String {
+                folder["accent"] = accent
+            }
+            return folder
         }
 
         return nil

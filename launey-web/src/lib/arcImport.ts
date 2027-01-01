@@ -1,188 +1,209 @@
-import type { FolderTile, Space, UrlTile } from '../types/space'
+import type {FolderTile, Space, UrlTile} from '../types/space'
 
 const DEFAULT_ACCENT = '#8fb8ff'
 
 type RawUrlItem = {
-  type?: unknown
-  id?: unknown
-  title?: unknown
-  url?: unknown
-  icon?: unknown
-  addFrame?: unknown
+    type?: unknown
+    id?: unknown
+    title?: unknown
+    url?: unknown
+    icon?: unknown
+    addFrame?: unknown
 }
 
 type RawFolderItem = {
-  type?: unknown
-  id?: unknown
-  title?: unknown
-  items?: unknown
+    type?: unknown
+    id?: unknown
+    title?: unknown
+    items?: unknown
 }
 
 type RawSpace = {
-  id?: unknown
-  title?: unknown
-  items?: unknown
+    id?: unknown
+    title?: unknown
+    items?: unknown
 }
 
 type RawArcPayload = {
-  spaces?: unknown
+    spaces?: unknown
 }
 
 export function parseArcImportPayload(payload: unknown): Space[] | null {
-  if (!payload || typeof payload !== 'object') {
-    return null
-  }
+    if (!payload || typeof payload !== 'object') {
+        return null
+    }
 
-  const maybePayload = payload as RawArcPayload
+    const maybePayload = payload as RawArcPayload
 
-  if (!Array.isArray(maybePayload.spaces)) {
-    return null
-  }
+    if (!Array.isArray(maybePayload.spaces)) {
+        return null
+    }
 
-  const spaces = maybePayload.spaces
-    .map((space, index) => parseRawSpace(space, index))
-    .filter((space): space is Space => Boolean(space))
+    const spaces = maybePayload.spaces
+        .map((space, index) => parseRawSpace(space, index))
+        .filter((space): space is Space => Boolean(space))
 
-  return spaces.length > 0 ? spaces : null
+    return spaces.length > 0 ? spaces : null
 }
 
 function parseRawSpace(rawSpace: unknown, index: number): Space | null {
-  if (!rawSpace || typeof rawSpace !== 'object') {
-    return null
-  }
+    if (!rawSpace || typeof rawSpace !== 'object') {
+        return null
+    }
 
-  const maybeSpace = rawSpace as RawSpace
-  const id = normalizeString(maybeSpace.id) ?? `arc-space-${index + 1}`
-  const title = normalizeString(maybeSpace.title) ?? `Space ${index + 1}`
-  const items = Array.isArray(maybeSpace.items) ? maybeSpace.items : []
-  const tiles = items
-    .map((item, itemIndex) => parseRawItem(item, id, itemIndex))
-    .filter((tile): tile is Space['tiles'][number] => Boolean(tile))
+    const maybeSpace = rawSpace as RawSpace
+    const id = normalizeString(maybeSpace.id) ?? `arc-space-${index + 1}`
+    const title = normalizeString(maybeSpace.title) ?? `Space ${index + 1}`
+    const items = Array.isArray(maybeSpace.items) ? maybeSpace.items : []
+    const tiles: Space['tiles'] = []
+    const used = new Set<string>()
+    const pending: Array<{ tile: UrlTile | FolderTile; base: string }> = []
 
-  return {
-    id,
-    title,
-    tiles,
-  }
+    function reserve(tile: UrlTile | FolderTile, position: string) {
+        if (tile.id && !used.has(tile.id)) {
+            used.add(tile.id)
+        } else {
+            pending.push({tile, base: `${id}-${tile.kind}-${position}`})
+        }
+    }
+
+    items.forEach((item, index) => {
+        const tile = parseRawItem(item, index)
+        if (!tile) {
+            return
+        }
+
+        tiles.push(tile)
+        reserve(tile, String(index + 1))
+        if (tile.kind === 'folder') {
+            tile.items.forEach((child, childIndex) => reserve(child, `${index + 1}-${childIndex + 1}`))
+        }
+    })
+
+    // Keep the first occurrence of every explicit ID. Only generate replacements
+    // once all explicit IDs are reserved, including ones later in the input.
+    for (const {tile, base} of pending) {
+        let candidate = base
+        for (let suffix = 2; used.has(candidate); suffix++) {
+            candidate = `${base}~${suffix}`
+        }
+        tile.id = candidate
+        used.add(candidate)
+    }
+
+    return {
+        id,
+        title,
+        tiles,
+    }
 }
 
-function parseRawItem(rawItem: unknown, spaceId: string, index: number) {
-  if (!rawItem || typeof rawItem !== 'object') {
-    return null
-  }
-
-  const type = normalizeString((rawItem as { type?: unknown }).type)
-
-  if (type === 'url') {
-    return parseRawUrlItem(rawItem as RawUrlItem, spaceId, index)
-  }
-
-  if (type === 'folder') {
-    return parseRawFolderItem(rawItem as RawFolderItem, spaceId, index)
-  }
-
-  return null
-}
-
-function parseRawUrlItem(rawItem: RawUrlItem, spaceId: string, index: number): UrlTile | null {
-  const href = normalizeString(rawItem.url)
-
-  if (!href) {
-    return null
-  }
-
-  const id = normalizeString(rawItem.id) ?? `${spaceId}-url-${index + 1}`
-  const title = normalizeString(rawItem.title) ?? getTitleFromUrl(href)
-
-  return {
-    id,
-    kind: 'url',
-    title,
-    href,
-    accent: DEFAULT_ACCENT,
-    icon: '',
-    addFrame: rawItem.addFrame === false ? false : true,
-  }
-}
-
-function parseRawFolderItem(rawItem: RawFolderItem, spaceId: string, index: number): FolderTile | null {
-  const rawChildren = Array.isArray(rawItem.items) ? rawItem.items : []
-  const flatUrls = flattenFolderUrls(rawChildren, spaceId, `${normalizeString(rawItem.id) ?? index}`)
-
-  if (flatUrls.length === 0) {
-    return null
-  }
-
-  return {
-    id: normalizeString(rawItem.id) ?? `${spaceId}-folder-${index + 1}`,
-    kind: 'folder',
-    title: normalizeString(rawItem.title) ?? `Папка ${index + 1}`,
-    accent: DEFAULT_ACCENT,
-    icon: '',
-    items: dedupeUrlsById(flatUrls),
-  }
-}
-
-function flattenFolderUrls(rawItems: unknown[], spaceId: string, seed: string): UrlTile[] {
-  const result: UrlTile[] = []
-
-  for (let index = 0; index < rawItems.length; index += 1) {
-    const rawItem = rawItems[index]
-
+function parseRawItem(rawItem: unknown, index: number) {
     if (!rawItem || typeof rawItem !== 'object') {
-      continue
+        return null
     }
 
     const type = normalizeString((rawItem as { type?: unknown }).type)
 
     if (type === 'url') {
-      const urlTile = parseRawUrlItem(rawItem as RawUrlItem, spaceId, index)
-
-      if (urlTile) {
-        result.push(urlTile)
-      }
-
-      continue
+        return parseRawUrlItem(rawItem as RawUrlItem)
     }
 
     if (type === 'folder') {
-      const nestedFolder = rawItem as RawFolderItem
-      const nestedItems = Array.isArray(nestedFolder.items) ? nestedFolder.items : []
-
-      result.push(...flattenFolderUrls(nestedItems, spaceId, `${seed}-${index + 1}`))
+        return parseRawFolderItem(rawItem as RawFolderItem, index)
     }
-  }
 
-  return result
+    return null
 }
 
-function dedupeUrlsById(items: UrlTile[]) {
-  const seenIds = new Set<string>()
+function parseRawUrlItem(rawItem: RawUrlItem): UrlTile | null {
+    const href = normalizeString(rawItem.url)
 
-  return items.filter((item) => {
-    if (seenIds.has(item.id)) {
-      return false
+    if (!href) {
+        return null
     }
 
-    seenIds.add(item.id)
-    return true
-  })
+    const title = normalizeString(rawItem.title) ?? getTitleFromUrl(href)
+
+    return {
+        id: normalizeString(rawItem.id) ?? '',
+        kind: 'url',
+        title,
+        href,
+        accent: DEFAULT_ACCENT,
+        icon: '',
+        addFrame: rawItem.addFrame === false ? false : true,
+    }
+}
+
+function parseRawFolderItem(rawItem: RawFolderItem, index: number): FolderTile | null {
+    const rawChildren = Array.isArray(rawItem.items) ? rawItem.items : []
+    const flatUrls = flattenFolderUrls(rawChildren)
+
+    if (flatUrls.length === 0) {
+        return null
+    }
+
+    return {
+        id: normalizeString(rawItem.id) ?? '',
+        kind: 'folder',
+        title: normalizeString(rawItem.title) ?? `Папка ${index + 1}`,
+        accent: DEFAULT_ACCENT,
+        icon: '',
+        items: flatUrls,
+    }
+}
+
+function flattenFolderUrls(rawItems: unknown[]): UrlTile[] {
+    const result: UrlTile[] = []
+
+    // Flatten in source order without consuming a call frame per nested folder.
+    const stack = [rawItems.values()]
+
+    while (stack.length) {
+        const entry = stack[stack.length - 1].next()
+        if (entry.done) {
+            stack.pop()
+            continue
+        }
+
+        const raw = entry.value
+        if (!raw || typeof raw !== 'object') {
+            continue
+        }
+
+        const type = normalizeString((raw as { type?: unknown }).type)
+
+        if (type === 'url') {
+            const tile = parseRawUrlItem(raw as RawUrlItem)
+            if (tile) {
+                result.push(tile)
+            }
+        } else if (type === 'folder') {
+            const items = (raw as RawFolderItem).items
+            if (Array.isArray(items)) {
+                stack.push(items.values())
+            }
+        }
+    }
+
+    return result
 }
 
 function normalizeString(value: unknown) {
-  if (typeof value !== 'string') {
-    return null
-  }
+    if (typeof value !== 'string') {
+        return null
+    }
 
-  const trimmed = value.trim()
-  return trimmed.length > 0 ? trimmed : null
+    const trimmed = value.trim()
+    return trimmed.length > 0 ? trimmed : null
 }
 
 function getTitleFromUrl(rawUrl: string) {
-  try {
-    return new URL(rawUrl).hostname
-  } catch {
-    return rawUrl
-  }
+    try {
+        return new URL(rawUrl).hostname
+    } catch {
+        return rawUrl
+    }
 }
 
