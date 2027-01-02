@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "touch:build": "node scripts/update-build-info.mjs",
     "import:arc": "node --experimental-strip-types scripts/importArcSidebar.ts",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
     "test:icons": "node --experimental-strip-types --test tests/brandIcons.test.ts tests/brandSearch.test.ts tests/iconContrast.test.ts tests/anyLogoApi.test.ts"
   },
   "dependencies": {

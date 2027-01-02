@@ -4,8 +4,13 @@ import { homedir } from 'node:os'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dirname, extname, resolve } from 'node:path'
 import type { Connect, Plugin } from 'vite'
-import type { IconCustomization, SpaceBackground } from '../src/types/space'
-import { createAnyLogoService } from './anyLogoApi'
+import type { IconCustomization } from '../src/types/space'
+import type {
+  LauneyExportUrlItem as ExportUrlItem,
+  LauneyExportFolderItem as ExportFolderItem,
+  LauneyExportSpace as ExportSpace,
+} from '../src/types/exportSpace'
+import { createAnyLogoService } from './anyLogoApi.ts'
 
 // The desktop app can attach to Vite during development. Both runtimes must
 // use exactly the same persistent cache; project/public is only a build asset
@@ -55,35 +60,6 @@ const DEFAULT_APP_SETTINGS = {
 } as const
 
 const LAUNEY_EXPORT_VERSION = 1 as const
-
-type ExportUrlItem = {
-  type: 'url'
-  id: string
-  title: string
-  url: string
-  icon: string
-  addFrame: boolean
-  iconCustomization?: IconCustomization
-  restoreOrigin?: {
-    spaceId: string
-    tileIndex: number
-  }
-}
-
-type ExportFolderItem = {
-  type: 'folder'
-  id: string
-  title: string
-  icon?: string
-  items: ExportUrlItem[]
-}
-
-type ExportSpace = {
-  id: string
-  title: string
-  background?: SpaceBackground
-  items: Array<ExportUrlItem | ExportFolderItem>
-}
 
 type LauneyExportPayload = {
   version: number
@@ -1183,7 +1159,9 @@ function sanitizeExportItem(value: unknown): ExportUrlItem | ExportFolderItem | 
       type: 'url',
       id: payload.id,
       title: payload.title,
+      accent: typeof payload.accent === 'string' ? payload.accent : undefined,
       url: payload.url,
+      appStoreBundleId: typeof payload.appStoreBundleId === 'string' ? payload.appStoreBundleId : undefined,
       icon: typeof payload.icon === 'string' ? payload.icon : '',
       addFrame: typeof payload.addFrame === 'boolean' ? payload.addFrame : true,
       iconCustomization: sanitizeIconCustomization(payload.iconCustomization),
@@ -1213,6 +1191,7 @@ function sanitizeExportItem(value: unknown): ExportUrlItem | ExportFolderItem | 
       type: 'folder',
       id: payload.id,
       title: payload.title,
+      accent: typeof payload.accent === 'string' ? payload.accent : undefined,
       icon: typeof payload.icon === 'string' ? payload.icon : '',
       items,
     }
